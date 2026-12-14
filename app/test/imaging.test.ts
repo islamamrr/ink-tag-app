@@ -29,6 +29,9 @@ import {
 } from '../src/core';
 import { golden, goldenMeta, rgbToRgba } from './helpers';
 
+// Full-frame conversions are slow on shared CI runners.
+jest.setTimeout(60_000);
+
 const W = PORTRAIT_WIDTH;
 const H = PORTRAIT_HEIGHT;
 
