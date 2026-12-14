@@ -3,7 +3,7 @@
 
 import { FRAME_BYTES } from '../protocol/constants';
 import { crc32 } from '../protocol/crc32';
-import { colorShares, dither, type DitherOptions } from './dither';
+import { colorShares, ditherSteps, runSteps, type DitherOptions } from './dither';
 import { fitImage, type FitMode } from './fit';
 import {
   frameToRgba,
@@ -16,7 +16,7 @@ import {
 } from './frame';
 import { SCREEN_PALETTE } from './palette';
 import type { RgbaImage } from './rgba';
-import { applyLook, lookDither, sharpen, type Look } from './look';
+import { applyLookSteps, lookDither, sharpen, type Look } from './look';
 import { applyTone, type Tone } from './tone';
 
 export interface ConvertOptions {
@@ -51,6 +51,38 @@ const now = () => (globalThis.performance ?? Date).now();
 
 /** `img` must already be targetSize(orientation). */
 export function convertFitted(img: RgbaImage, opts: ConvertOptions = {}): Converted {
+  return runSteps(convertSteps(img, opts));
+}
+
+export interface AsyncOptions {
+  /** Stops the work between steps; the promise then rejects with an AbortError. */
+  signal?: AbortSignal;
+  /** Lets the app breathe between steps. Defaults to a zero-delay timeout. */
+  pause?: () => Promise<void>;
+}
+
+const defaultPause = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+/**
+ * convertFitted that gives the JS thread back every few rows, so touches and
+ * animations stay smooth while a picture is being dithered, and that can be
+ * stopped when the picture changes again. The result is byte for byte the same.
+ */
+export async function convertFittedAsync(img: RgbaImage, opts: ConvertOptions = {}, run: AsyncOptions = {}): Promise<Converted> {
+  const { signal, pause = defaultPause } = run;
+  const gen = convertSteps(img, opts);
+  for (;;) {
+    if (signal?.aborted) throw abortError();
+    const r = gen.next();
+    if (r.done) return r.value;
+    await pause();
+  }
+}
+
+const abortError = () => Object.assign(new Error('Stopped: the picture changed.'), { name: 'AbortError' });
+
+/** The conversion as a generator: pauses between stages and every few rows inside the slow ones. */
+function* convertSteps(img: RgbaImage, opts: ConvertOptions): Generator<void, Converted, void> {
   const { orientation = 'portrait', rotation = PANEL_ROTATION } = opts;
   const size = targetSize(orientation);
   if (img.width !== size.width || img.height !== size.height)
@@ -64,13 +96,19 @@ export function convertFitted(img: RgbaImage, opts: ConvertOptions = {}): Conver
     return Math.round(d);
   };
   const look = opts.look ?? 'today';
-  const toned = applyLook(sharpen(opts.tone ? applyTone(img, opts.tone) : img, opts.sharpen ?? 0), look);
+  const adjusted = opts.tone ? applyTone(img, opts.tone) : img;
+  yield;
+  const sharp = sharpen(adjusted, opts.sharpen ?? 0);
+  yield;
+  const toned = yield* applyLookSteps(sharp, look);
   const tTone = lap();
-  const indices = dither(toned, lookDither(look, opts.dither));
+  const indices = yield* ditherSteps(toned, lookDither(look, opts.dither));
   const tDither = lap();
+  yield;
   const frame = packFrame(indices, orientation, rotation);
   const crc = crc32(frame);
   const tPack = lap();
+  yield;
   const preview = frameToRgba(frame, orientation, rotation);
   const display = frameToRgba(frame, orientation, rotation, SCREEN_PALETTE);
   const tPreview = lap();

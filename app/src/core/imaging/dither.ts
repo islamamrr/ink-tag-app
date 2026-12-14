@@ -30,8 +30,19 @@ export interface DitherOptions {
    * diluted by white speckle at the price of slightly darker midtones.
    */
   whitePenalty?: number;
+  /**
+   * How much colour (a, b) counts against lightness when picking the nearest ink, in
+   * Oklab. 1 is plain distance; 2 prefers a real colour over white or black in
+   * coloured areas. Only with the 'oklab' metric.
+   */
+  chromaWeight?: number;
+  /** Share of the rounding error passed on, 1 = all of it. Less is calmer but flatter. */
+  errorScale?: number;
   palette?: readonly PaletteEntry[];
 }
+
+/** Rows between yields when dithering step by step (see ditherSteps). */
+export const DITHER_STEP_ROWS = 16;
 
 /** One tap of an error-diffusion kernel: dx, dy, weight. */
 type Kernel = readonly (readonly [number, number, number])[];
@@ -70,28 +81,56 @@ const KERNELS: Record<Exclude<DitherMethod, 'none'>, Kernel> = {
   ],
 };
 
+/** Runs a step generator to its end without pausing. */
+export function runSteps<T>(gen: Generator<void, T, void>): T {
+  for (;;) {
+    const r = gen.next();
+    if (r.done) return r.value;
+  }
+}
+
 /** Returns one palette index per pixel, rows top to bottom. */
 export function dither(img: RgbaImage, opts: DitherOptions = {}): Uint8Array {
+  return runSteps(ditherSteps(img, opts));
+}
+
+const scaled = (k: Kernel, f: number): Kernel => (f === 1 ? k : k.map(([dx, dy, w]) => [dx, dy, w * f] as const));
+
+/**
+ * The same dithering as dither(), as a generator that pauses every
+ * DITHER_STEP_ROWS rows, so a caller can let the screen breathe between
+ * chunks (and stop early) instead of holding the JS thread for the whole picture.
+ */
+export function* ditherSteps(img: RgbaImage, opts: DitherOptions = {}): Generator<void, Uint8Array, void> {
   const {
     method = 'floyd-steinberg',
     metric = 'oklab',
     serpentine = true,
     errorSpace = 'srgb',
     whitePenalty = 0,
+    chromaWeight = 1,
+    errorScale = 1,
     palette = PALETTE,
   } = opts;
   const { width: w, height: h, data } = img;
-  const nearest = makeNearest(palette, metric, metric === 'oklab' ? whitePenalty : 0);
+  const nearest = makeNearest(palette, metric, metric === 'oklab' ? whitePenalty : 0, metric === 'oklab' ? chromaWeight : 1);
   const out = new Uint8Array(w * h);
 
   if (method === 'none') {
-    for (let i = 0; i < w * h; i++) out[i] = nearest(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        out[i] = nearest(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]);
+      }
+      if (y % DITHER_STEP_ROWS === DITHER_STEP_ROWS - 1) yield;
+    }
     return out;
   }
 
-  if (errorSpace === 'oklab') return ditherOklab(img, KERNELS[method], serpentine && method !== 'atkinson', palette, whitePenalty);
+  if (errorSpace === 'oklab')
+    return yield* ditherOklab(img, scaled(KERNELS[method], errorScale), serpentine && method !== 'atkinson', palette, whitePenalty, chromaWeight);
 
-  const kernel = KERNELS[method];
+  const kernel = scaled(KERNELS[method], errorScale);
   const buf = new Float32Array(w * h * 3);
   for (let i = 0; i < w * h; i++) {
     buf[i * 3] = data[i * 4];
@@ -128,18 +167,20 @@ export function dither(img: RgbaImage, opts: DitherOptions = {}): Uint8Array {
         buf[j + 2] += eb * wt;
       }
     }
+    if (y % DITHER_STEP_ROWS === DITHER_STEP_ROWS - 1) yield;
   }
   return out;
 }
 
 /** Same diffusion, but the running error lives in Oklab (L, a, b). */
-function ditherOklab(
+function* ditherOklab(
   img: RgbaImage,
   kernel: Kernel,
   snake: boolean,
   palette: readonly PaletteEntry[],
   whitePenalty: number,
-): Uint8Array {
+  chromaWeight: number,
+): Generator<void, Uint8Array, void> {
   const { width: w, height: h, data } = img;
   const out = new Uint8Array(w * h);
   const buf = new Float32Array(w * h * 3);
@@ -168,7 +209,7 @@ function ditherOklab(
         const d0 = L - ref[c * 3];
         const d1 = A - ref[c * 3 + 1];
         const d2 = B - ref[c * 3 + 2];
-        const d = d0 * d0 + d1 * d1 + d2 * d2 + (palette[c].name === 'white' ? whitePenalty : 0);
+        const d = (chromaWeight === 1 ? d0 * d0 + d1 * d1 + d2 * d2 : d0 * d0 + chromaWeight * (d1 * d1 + d2 * d2)) + (palette[c].name === 'white' ? whitePenalty : 0);
         if (d < bestD) {
           bestD = d;
           k = c;
@@ -189,6 +230,7 @@ function ditherOklab(
         buf[j + 2] += e2 * wt;
       }
     }
+    if (y % DITHER_STEP_ROWS === DITHER_STEP_ROWS - 1) yield;
   }
   return out;
 }
@@ -196,7 +238,7 @@ function ditherOklab(
 const clampByte = (v: number) => (v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v));
 
 /** Nearest palette index for an sRGB byte triple, memoised per color. */
-function makeNearest(palette: readonly PaletteEntry[], metric: ColorMetric, whitePenalty = 0) {
+function makeNearest(palette: readonly PaletteEntry[], metric: ColorMetric, whitePenalty = 0, chromaWeight = 1) {
   const n = palette.length;
   const ref = new Float32Array(n * 3);
   const tmp = new Float32Array(3);
@@ -234,7 +276,7 @@ function makeNearest(palette: readonly PaletteEntry[], metric: ColorMetric, whit
       const d0 = c0 - ref[k * 3];
       const d1 = c1 - ref[k * 3 + 1];
       const d2 = c2 - ref[k * 3 + 2];
-      const d = d0 * d0 + d1 * d1 + d2 * d2 + (palette[k].name === 'white' ? whitePenalty : 0);
+      const d = (chromaWeight === 1 ? d0 * d0 + d1 * d1 + d2 * d2 : d0 * d0 + chromaWeight * (d1 * d1 + d2 * d2)) + (palette[k].name === 'white' ? whitePenalty : 0);
       if (d < bestD) {
         bestD = d;
         best = k;

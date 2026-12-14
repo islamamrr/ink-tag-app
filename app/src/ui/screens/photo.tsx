@@ -22,6 +22,8 @@ import {
   STICKER_NAMES,
   type StickerName,
   STYLE_NAMES,
+  styleSpec,
+  TEST_STYLE_NAMES,
   STYLES,
   toneFor,
   computeFit,
@@ -30,7 +32,7 @@ import { pickPhotos } from '../../services/inkTag';
 import { photoImage } from '../../services/render';
 import { Btn, Chip, ChipStrip, Col, Field, IconBtn, InkSwatches, Label, Meta, Note, Problem, Row, Screen, T, useText } from '../kit';
 import { useNav } from '../nav';
-import { BadgeFrame, DesignPreview, DEVICE_BEZEL, useFloodOnce, usePrepared } from '../pictures';
+import { BadgeFrame, DesignPreview, DEVICE_BEZEL, InkingTag, useFloodOnce, usePrepared } from '../pictures';
 import { Icon } from '../print';
 import { useServices } from '../services';
 import { INK, inkLine } from '../theme';
@@ -38,6 +40,10 @@ import { INK, inkLine } from '../theme';
 type Dock = 'photo' | 'text' | 'sticker' | 'frame' | 'look';
 const INKS: ColorName[] = ['black', 'white', 'red', 'yellow', 'blue', 'green'];
 const FRAMES: (FrameStyle | 'none')[] = ['none', 'line', 'double', 'rounded', 'corners', 'dashed'];
+/** How long the photo must stay still after a pinch or drag before it is dithered. */
+export const CROP_SETTLE_MS = 1000;
+/** Other edits (style, sliders, caption) are inked after a short pause. */
+const EDIT_SETTLE_MS = 250;
 const clamp = (v: number, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 
 interface EditState {
@@ -129,7 +135,8 @@ export function PhotoScreen({ photo: initialPhoto, scene, style: s0, fromShare }
     return { scene: sc, style, kind: 'photo', title: e.caption.trim() || 'Photo' };
   }, [e, style, adj, orientation]);
 
-  const { prepared, last } = usePrepared(app, design, 250);
+  // A pinch or drag is inked only once the photo has been still for a second; meanwhile the plain photo moves live.
+  const { prepared, last } = usePrepared(app, design, cropPending ? CROP_SETTLE_MS : EDIT_SETTLE_MS);
   const ink = useFloodOnce(e.photo, prepared);
   const show = holding || (dock === 'look' && compare) ? 'photo' : 'badge';
   const previewW = orientation === 'portrait' ? Math.min(280, screenW * 0.7) : screenW - 50;
@@ -158,10 +165,11 @@ export function PhotoScreen({ photo: initialPhoto, scene, style: s0, fromShare }
             zoom={e.zoom}
             crop={e.crop}
             inking={cropPending && !prepared}
+            working={!prepared && !!last}
             onCommit={(zoom, crop) => set({ zoom, crop }, true)}
             onHold={setHolding}
           >
-            <DesignPreview prepared={prepared ?? last} width={previewW} orientation={orientation} show={show} tilt={-1.5} shadow={INK.black} device />
+            <DesignPreview prepared={prepared ?? last} width={previewW} orientation={orientation} show={show} working={!prepared && !!last && show === 'badge'} tilt={-1.5} shadow={INK.black} device />
           </PhotoCrop>
         ) : (
           <Pressable onPress={choose} disabled={busy} accessibilityRole="button" accessibilityLabel="Choose a photo">
@@ -262,8 +270,19 @@ function Look({
           ))}
         </Row>
         <T muted size={17}>
-          {STYLES[style].description}
+          {styleSpec(style).description}
         </T>
+      </Col>
+      <Col gap={8}>
+        <Label>Techniques to test</Label>
+        <T muted size={17}>
+          Every dithering technique tried so far. Pick one, look at the badge, and tell me which to keep.
+        </T>
+        <Row gap={8} wrap>
+          {TEST_STYLE_NAMES.map((n) => (
+            <Chip key={n} label={STYLES[n].label} on={style === n} onPress={() => setStyle(n)} />
+          ))}
+        </Row>
       </Col>
       {(['colour', 'brightness', 'contrast'] as const).map((k) => (
         <Stepper
@@ -358,6 +377,7 @@ function PhotoCrop({
   zoom,
   crop,
   inking,
+  working,
   onCommit,
   onHold,
   children,
@@ -369,6 +389,8 @@ function PhotoCrop({
   zoom: number;
   crop: { x: number; y: number };
   inking: boolean;
+  /** Unused in the plain-photo view; the dithered preview shows its own tag. */
+  working?: boolean;
   onCommit: (zoom: number, crop: { x: number; y: number }) => void;
   onHold: (h: boolean) => void;
   children: React.ReactNode;
@@ -486,11 +508,7 @@ function PhotoCrop({
               <Canvas style={{ width: screenW, height: screenH }}>
                 <SkiaImage image={image} x={draw.x} y={draw.y} width={draw.w} height={draw.h} fit="fill" />
               </Canvas>
-              {inking && !live && (
-                <View style={{ position: 'absolute', right: 6, bottom: 6, backgroundColor: INK.black, paddingHorizontal: 6, paddingVertical: 2 }}>
-                  <Meta text="Inking…" color={INK.paper} size={10} />
-                </View>
-              )}
+              {inking && !live && <InkingTag />}
             </BadgeFrame>
           ) : (
             children

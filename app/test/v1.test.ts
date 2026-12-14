@@ -604,3 +604,16 @@ describe('InkTag service', () => {
     expect(await app.reconnect()).toBe(false);
   });
 });
+
+describe('prepare for live previews', () => {
+  test('smooth previews give the same picture as a one-shot prepare, and can be stopped', async () => {
+    const { app } = service();
+    const design = { scene: buildTemplate('text', { text: 'Hi' }), style: 'jarvis' as const };
+    const a = await app.prepare(design);
+    const b = await app.prepare(design, { smooth: true });
+    expect(b.converted.crc32).toBe(a.converted.crc32);
+    const ctl = new AbortController();
+    ctl.abort();
+    await expect(app.prepare(design, { smooth: true, signal: ctl.signal })).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});

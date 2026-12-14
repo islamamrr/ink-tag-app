@@ -42,4 +42,4 @@ Docs: https://docs.expo.dev/eas/index.md
 
 ## Versioning
 
-Bump `version` (and `android.versionCode`) in `app.json`, and `version` in `package.json`, in every change that ships to the phone, so Settings › About and the APK file name tell builds apart. Over-the-air updates show their id and time under the version.
+Bump `version` in `app.json`, and `version` in `package.json`, in every change that ships to the phone, so Settings › About and the APK file name tell builds apart. Over-the-air updates show their id and time under the version.
