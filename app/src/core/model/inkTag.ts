@@ -16,23 +16,36 @@ import { SCREEN_PALETTE } from '../imaging/palette';
 import { convertFitted, type Converted } from '../imaging/pipeline';
 import type { RgbaImage } from '../imaging/rgba';
 import { type DisplayOutcome, type Log, TagClient } from '../protocol/client';
-import { supportsLock, type TagInfo } from '../protocol/codec';
+import { compareVersions } from '../firmware/image';
+import { supportsLock, supportsSlots, supportsUpdate, type TagInfo } from '../protocol/codec';
+import { crc32 } from '../protocol/crc32';
 import { Color, type ColorName, PROTOCOL_VERSION } from '../protocol/constants';
 import {
   BluetoothError,
+  CancelledError,
   DisconnectedError,
   LockedError,
   TagError,
   TimeoutError,
   UnsupportedProtocolError,
   UploadError,
+  userMessage,
 } from '../protocol/errors';
 import { FakeTag, type Timing } from '../sim/fakeTag';
 import { SimLink } from '../sim/simLink';
 import type { FoundBadge } from '../transport/scan';
+import { sleep } from '../util/async';
 import { fromHex, toHex } from '../util/sha256';
-import { BadgeRegistry, type SavedBadge } from './badges';
+import { BadgeRegistry, type SavedBadge, type SlotRecord } from './badges';
 import { Library, type ItemKind, type LibraryItem, PREVIEW_VERSION } from './library';
+import {
+  type FirmwareJob,
+  type FirmwareOffer,
+  type FirmwareResult,
+  type FirmwareSource,
+  firmwareFor,
+  loadFirmware,
+} from './firmware';
 import { DEFAULT_TIMINGS, ProgressTracker, type SendProgress, type Timings } from './progress';
 import { proximity, type ProximityInfo } from './proximity';
 import { checkScreen, type ScreenCheck } from './screenCheck';
@@ -74,6 +87,12 @@ export interface InkTagDeps {
   log?: Log;
   /** Demo badges' speed. 'fast' by default; 'instant' in tests. */
   demoTiming?: Timing;
+  /** The badge firmware the app carries. Without it, badges are never updated. */
+  firmware?: FirmwareSource;
+  /** Install newer firmware on its own when a badge is connected and idle. On by default. */
+  autoUpdate?: boolean;
+  /** Waits around a badge restart, ms. Shorter in tests. */
+  restartTimeouts?: { drop: number; reconnect: number; retry: number };
 }
 
 // ------------------------------------------------------------------ public types
@@ -129,6 +148,25 @@ export interface SendResult {
   item: LibraryItem;
   /** Settles when the refresh ends; never rejects. */
   displayed: Promise<DisplayOutcome>;
+  /** Fw 0.6+: the picture slot it went to. */
+  slot?: number;
+  /** It was already in that slot, so nothing was uploaded: the badge only drew it. */
+  reused?: boolean;
+}
+
+/**
+ * Where a send goes on a badge with picture slots (fw 0.6+).
+ * 'auto': a slot already holding the same picture (then it is only drawn),
+ * else an empty slot, else the one used longest ago. 'replace': the slot on
+ * screen (live pictures, so they don't push the others out). A number: that slot.
+ */
+export type SlotChoice = 'auto' | 'replace' | number;
+
+export interface BadgeSlots {
+  count: number;
+  /** Index = slot number; null = empty. */
+  slots: (SlotRecord | null)[];
+  current: number | null;
 }
 
 interface Settings {
@@ -150,6 +188,14 @@ export class InkTag {
   private readonly demoTags = new Map<string, FakeTag>();
   private listeners = new Set<() => void>();
   private connecting: Promise<unknown> | null = null;
+  /** Sends not finished yet (stored and refreshed): no automatic update meanwhile. */
+  private sendsInFlight = 0;
+  private fwJob: FirmwareJob | null = null;
+  private fwRun: Promise<FirmwareResult> | null = null;
+  private fwCtl: AbortController | null = null;
+  private readonly fwResults = new Map<string, FirmwareResult>();
+  /** Automatic tries per badge and version this session, so a failing update doesn't loop. */
+  private readonly fwTries = new Map<string, number>();
 
   constructor(private readonly deps: InkTagDeps) {
     this.badges = new BadgeRegistry(deps.storage);
@@ -334,6 +380,7 @@ export class InkTag {
       await this.badges.update(badge.id, patch);
       await this.badges.setCurrent(badge.id);
       this.setConn({ badgeId: badge.id, status: 'connected', info });
+      this.scheduleAutoUpdate(badge.id);
       return info;
     } catch (e) {
       await this.dropConnection();
@@ -350,7 +397,7 @@ export class InkTag {
     if (badge.kind === 'demo') {
       let tag = this.demoTags.get(badge.id);
       if (!tag) {
-        tag = new FakeTag({ timing: this.deps.demoTiming ?? 'fast' });
+        tag = new FakeTag({ timing: this.deps.demoTiming ?? 'fast', firmware: [0, 6, 1] });
         this.demoTags.set(badge.id, tag);
       }
       const link = new SimLink(tag, { bytesPerSecond: this.deps.demoTiming === 'instant' ? 0 : 24 * 1024 });
@@ -434,6 +481,7 @@ export class InkTag {
   }
 
   private async client(badgeId: string): Promise<TagClient> {
+    await this.yieldFirmware();
     await this.connect(badgeId);
     return this.conn!.client;
   }
@@ -483,7 +531,15 @@ export class InkTag {
   async send(
     badgeId: string,
     what: Design | { itemId: string },
-    opts: { onProgress?: (p: SendProgress) => void; signal?: AbortSignal; prepared?: Prepared } = {},
+    opts: {
+      onProgress?: (p: SendProgress) => void;
+      signal?: AbortSignal;
+      prepared?: Prepared;
+      /** Fw 0.6+: which slot. 'auto' by default. Ignored on older badges. */
+      slot?: SlotChoice;
+      /** Fw 0.6+: false stores it without drawing (the screen keeps what it shows). */
+      draw?: boolean;
+    } = {},
   ): Promise<SendResult> {
     const badge = this.badges.get(badgeId);
     if (!badge) throw new Error(`no badge ${badgeId}`);
@@ -500,6 +556,17 @@ export class InkTag {
       },
     });
     tracker.enter('preparing');
+    const draw = opts.draw ?? true;
+    let slot: number | undefined;
+    let shownBefore: number | null | undefined;
+    this.sendsInFlight++;
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      this.sendsInFlight--;
+      if (this.sendsInFlight === 0) this.scheduleAutoUpdate(badgeId);
+    };
     try {
       // 1. The frame: from the library, or drawn now and added to it.
       let item: LibraryItem;
@@ -535,36 +602,179 @@ export class InkTag {
       tracker.enter('connecting');
       const client = await this.client(badgeId);
 
-      // 3. Upload: erase, send, verify.
+      // 3. Fw 0.6+: pick a slot. A picture the badge already holds is only drawn.
+      const crc = crc32(frame);
+      const slots = supportsSlots(this.conn!.info) ? await this.readSlots(badgeId) : null;
+      if (slots) {
+        shownBefore = slots.current;
+        const want = opts.slot ?? 'auto';
+        const have = slots.slots.findIndex((r) => r?.crc32 === crc);
+        if (have >= 0 && (typeof want !== 'number' || want === have)) {
+          slot = have;
+          await this.noteSlot(badgeId, have, { crc32: crc, itemId: item.id }, draw);
+          if (!draw) {
+            tracker.enter('done');
+            settle();
+            return { item, displayed: Promise.resolve({ status: 'stored' }), slot, reused: true };
+          }
+          tracker.enter('refreshing');
+          await this.library.recordSend(item.id, badgeId);
+          await this.badges.update(badgeId, { shownItemId: item.id, shownAt: this.now() });
+          const displayed = this.followRefresh(badgeId, tracker, settleShow(client.show(have)));
+          void displayed.finally(settle);
+          return { item, displayed, slot, reused: true };
+        }
+        slot = typeof want === 'number' ? want : want === 'replace' ? (slots.current ?? pickSlot(slots)) : pickSlot(slots);
+      }
+
+      // 4. Upload: erase, send, verify.
       const up = await client.upload(frame, {
         signal: opts.signal,
         onStage: (s, attempt) => tracker.enter(s, attempt),
         onProgress: (sent, total) => tracker.bytes(sent, total),
+        slot,
+        draw,
       });
 
-      // 4. Stored: record it, then follow the refresh.
+      // 5. Stored: record it, then follow the refresh.
+      if (slot !== undefined) await this.noteSlot(badgeId, slot, { crc32: crc, itemId: item.id }, draw);
+      if (!draw) {
+        tracker.enter('done');
+        settle();
+        return { item, displayed: up.displayed, slot };
+      }
       tracker.enter('refreshing');
       await this.library.recordSend(item.id, badgeId);
       await this.badges.update(badgeId, { shownItemId: item.id, shownAt: this.now() });
-      const displayed = up.displayed.then(async (outcome) => {
-        tracker.enter(outcome.status === 'failed' ? 'failed' : 'done');
-        if (outcome.status === 'displayed') {
-          this.settings.timings = tracker.learned();
-          await this.settingsFile.save(this.settings).catch(() => {});
-        }
-        if (this.badges.get(badgeId))
-          await this.badges
-            .update(badgeId, { screen: checkScreen(this.conn?.info ?? null, outcome, this.now()) })
-            .catch(() => {});
-        return outcome;
-      });
-      return { item, displayed };
+      const displayed = this.followRefresh(badgeId, tracker, up.displayed);
+      void displayed.finally(settle);
+      return { item, displayed, slot };
     } catch (e) {
+      settle();
       tracker.enter('failed');
-      if (e instanceof UploadError && e.badgeBlank)
-        await this.badges.update(badgeId, { shownItemId: undefined, shownAt: undefined }).catch(() => {});
+      if (e instanceof UploadError && e.badgeBlank) {
+        // BEGIN erased the slot. The screen only lost its picture if that slot was on it.
+        const patch: Partial<SavedBadge> = {};
+        const b = this.badges.get(badgeId);
+        if (slot !== undefined && b?.slots) {
+          const recs = [...b.slots];
+          recs[slot] = null;
+          patch.slots = recs;
+          if (b.currentSlot === slot) patch.currentSlot = null;
+        }
+        if (slot === undefined || shownBefore === slot) Object.assign(patch, { shownItemId: undefined, shownAt: undefined });
+        await this.badges.update(badgeId, patch).catch(() => {});
+      }
       throw e;
     }
+  }
+
+  /** After RECEIVED (or SHOW): records the refresh's outcome and the learned timings. */
+  private followRefresh(badgeId: string, tracker: ProgressTracker, refresh: Promise<DisplayOutcome>) {
+    return refresh.then(async (outcome) => {
+      tracker.enter(outcome.status === 'failed' ? 'failed' : 'done');
+      if (outcome.status === 'displayed') {
+        this.settings.timings = tracker.learned();
+        await this.settingsFile.save(this.settings).catch(() => {});
+      }
+      if (this.badges.get(badgeId))
+        await this.badges
+          .update(badgeId, { screen: checkScreen(this.conn?.info ?? null, outcome, this.now()) })
+          .catch(() => {});
+      return outcome;
+    });
+  }
+
+  // ------------------------------------------------------------ picture slots (fw 0.6+)
+
+  /**
+   * The badge's picture slots as last read (from this connection or an
+   * earlier one). null: the badge keeps one picture (firmware before 0.6),
+   * or this phone hasn't connected to it since it got 0.6.
+   */
+  slots(badgeId: string): BadgeSlots | null {
+    const b = this.badges.get(badgeId);
+    if (!b?.slots) return null;
+    return { count: b.slots.length, slots: b.slots, current: b.currentSlot ?? null };
+  }
+
+  /** Reads every slot from the badge and matches it to the library. null on firmware before 0.6. */
+  async syncSlots(badgeId: string): Promise<BadgeSlots | null> {
+    await this.client(badgeId);
+    if (!supportsSlots(this.conn!.info)) return null;
+    return this.readSlots(badgeId);
+  }
+
+  /** INFO, then SLOT for each used slot. Needs the connection to badgeId. */
+  private async readSlots(badgeId: string): Promise<BadgeSlots> {
+    const conn = this.conn!;
+    const info = (conn.info = await conn.client.info());
+    const st = info.slots!;
+    const prev = this.badges.get(badgeId)?.slots ?? [];
+    const recs: (SlotRecord | null)[] = [];
+    for (let i = 0; i < st.count; i++) {
+      if (!((st.usedMask >> i) & 1)) {
+        recs.push(null);
+        continue;
+      }
+      const s = await conn.client.slot(i);
+      if (!s.used) {
+        recs.push(null);
+        continue;
+      }
+      const old = prev[i];
+      const same = old?.crc32 === s.crc32;
+      const item = (same && old?.itemId && this.library.get(old.itemId)) || this.library.byCrc(s.crc32);
+      recs.push({ crc32: s.crc32, itemId: item ? item.id : undefined, usedAt: same ? old!.usedAt : 0 });
+    }
+    const current = st.current !== null && recs[st.current] ? st.current : null;
+    const patch: Partial<SavedBadge> = { slots: recs, currentSlot: current };
+    // What the screen shows, when the badge's current slot is a picture this phone knows.
+    const shown = current !== null ? recs[current]?.itemId : undefined;
+    if (shown) patch.shownItemId = shown;
+    await this.badges.update(badgeId, patch);
+    return { count: st.count, slots: recs, current };
+  }
+
+  /** Records what a slot now holds; `drawn`: it is also on screen now. */
+  private async noteSlot(badgeId: string, slot: number, rec: Omit<SlotRecord, 'usedAt'>, drawn: boolean) {
+    const b = this.badges.get(badgeId);
+    if (!b) return;
+    const recs = [...(b.slots ?? [])];
+    while (recs.length <= slot) recs.push(null);
+    recs[slot] = { ...rec, crc32: rec.crc32 >>> 0, usedAt: this.now() };
+    await this.badges.update(badgeId, { slots: recs, ...(drawn ? { currentSlot: slot } : {}) });
+  }
+
+  /** Draws a stored slot. Takes as long as any refresh, but nothing is uploaded. */
+  async showSlot(badgeId: string, slot: number): Promise<DisplayOutcome> {
+    const client = await this.client(badgeId);
+    const outcome = await settleShow(client.show(slot));
+    const b = this.badges.get(badgeId);
+    const rec = b?.slots?.[slot];
+    const patch: Partial<SavedBadge> = { screen: checkScreen(this.conn?.info ?? null, outcome, this.now()) };
+    if (outcome.status !== 'failed') {
+      Object.assign(patch, { shownItemId: rec?.itemId, shownAt: this.now(), currentSlot: slot });
+      if (b?.slots && rec) {
+        const recs = [...b.slots];
+        recs[slot] = { ...rec, usedAt: this.now() };
+        patch.slots = recs;
+      }
+    }
+    await this.badges.update(badgeId, patch);
+    if (outcome.status === 'failed') throw outcome.error;
+    return outcome;
+  }
+
+  /** Empties a slot. If it's on screen, the screen keeps showing it until the next picture. */
+  async deleteSlot(badgeId: string, slot: number): Promise<BadgeSlots | null> {
+    const client = await this.client(badgeId);
+    const info = (this.conn!.info = await client.deleteSlot(slot));
+    const b = this.badges.get(badgeId);
+    const recs = [...(b?.slots ?? [])];
+    if (slot < recs.length) recs[slot] = null;
+    await this.badges.update(badgeId, { slots: recs, currentSlot: info.slots?.current ?? null });
+    return this.slots(badgeId);
   }
 
   /** Redraws the stored picture. */
@@ -661,11 +871,164 @@ export class InkTag {
     return s;
   }
 
+  // ------------------------------------------------------------ firmware
+
+  /** The firmware update running now, if any. */
+  firmwareJob(): FirmwareJob | null {
+    return this.fwJob;
+  }
+
+  /** How the last firmware update on this badge ended (this session). */
+  firmwareResult(badgeId: string): FirmwareResult | undefined {
+    return this.fwResults.get(badgeId);
+  }
+
+  /** The app's firmware for a connected badge, newer or not; null if it can't update over Bluetooth. */
+  firmwareOffer(badgeId: string): FirmwareOffer | null {
+    const src = this.deps.firmware;
+    if (!src || this.conn?.badgeId !== badgeId) return null;
+    return firmwareFor(src.images, this.conn.info);
+  }
+
+  /**
+   * Installs the app's firmware on the badge (also when it already runs that
+   * version: a reinstall). The badge restarts, the app connects again and
+   * reads what it runs now. Never rejects: the result says how it went.
+   */
+  updateFirmware(badgeId: string, opts: { auto?: boolean } = {}): Promise<FirmwareResult> {
+    if (this.fwRun) return this.fwRun;
+    const run = this.runFirmwareUpdate(badgeId, !!opts.auto).finally(() => {
+      this.fwRun = null;
+      this.fwJob = null;
+      this.fwCtl = null;
+      this.emit();
+    });
+    this.fwRun = run;
+    return run;
+  }
+
+  private async runFirmwareUpdate(badgeId: string, auto: boolean): Promise<FirmwareResult> {
+    const ctl = new AbortController();
+    this.fwCtl = ctl;
+    let from = this.badges.get(badgeId)?.firmware ?? '?';
+    let to = '?';
+    this.fwJob = { badgeId, from, to, stage: 'preparing', sent: 0, total: 0, auto };
+    this.emit();
+    const job = (patch: Partial<FirmwareJob>) => {
+      if (this.fwJob) this.fwJob = { ...this.fwJob, ...patch };
+      this.emit();
+    };
+    const finish = async (r: FirmwareResult) => {
+      this.fwResults.set(badgeId, r);
+      if (r.status === 'rolled-back') await this.badges.update(badgeId, { skipFirmware: r.to }).catch(() => {});
+      if (r.status === 'updated') await this.badges.update(badgeId, { skipFirmware: undefined }).catch(() => {});
+      this.log('info', `firmware update ${r.status}: ${r.from} -> ${r.to}`);
+      return r;
+    };
+    try {
+      const src = this.deps.firmware;
+      if (!src) throw new Error('This app has no badge firmware in it.');
+      await this.connect(badgeId);
+      const conn = this.conn!;
+      const offer = firmwareFor(src.images, conn.info);
+      if (!offer)
+        throw new Error(
+          supportsUpdate(conn.info)
+            ? "The app has no firmware for this badge's chip."
+            : 'This badge needs firmware 0.6 or newer (installed over USB) before it can update itself.',
+        );
+      from = offer.from;
+      to = offer.to;
+      job({ from, to });
+      const image = await loadFirmware(src, offer.image);
+      if (image.bytes.length > conn.info.update!.maxFirmware) throw new Error('This firmware is too big for the badge.');
+      if (ctl.signal.aborted) throw new CancelledError();
+      const { client } = conn;
+      await client.updateFirmware(image.bytes, {
+        signal: ctl.signal,
+        onStage: (stage) => job({ stage }),
+        onProgress: (sent, total) => job({ sent, total }),
+      });
+      // The badge restarts into the new firmware: wait for the link to drop, then connect again.
+      job({ stage: 'reconnecting' });
+      const t = this.deps.restartTimeouts ?? { drop: 20_000, reconnect: 60_000, retry: 2_000 };
+      const dropBy = this.now() + t.drop;
+      while (client.connected && this.now() < dropBy) await sleep(100);
+      if (client.connected) await this.dropConnection();
+      const info = await this.reconnectAfterRestart(badgeId, t.reconnect, t.retry);
+      if (info.update?.rolledBack) return await finish({ status: 'rolled-back', from, to, at: this.now() });
+      if (compareVersions(info.firmwareVersion, image.version) === 0)
+        return await finish({ status: 'updated', from, to, at: this.now() });
+      return await finish({ status: 'failed', from, to, at: this.now(), message: `The badge still runs ${info.firmware}.` });
+    } catch (e) {
+      if (e instanceof CancelledError)
+        return finish({ status: 'cancelled', from, to, at: this.now(), message: 'Paused so a picture could go first.' });
+      return finish({ status: 'failed', from, to, at: this.now(), message: userMessage(e) });
+    }
+  }
+
+  private async reconnectAfterRestart(badgeId: string, timeoutMs: number, retryMs: number): Promise<TagInfo> {
+    const deadline = this.now() + timeoutMs;
+    for (;;) {
+      try {
+        return await this.connect(badgeId);
+      } catch (e) {
+        if (e instanceof LockedError || this.now() + retryMs > deadline) throw e;
+        await sleep(retryMs);
+      }
+    }
+  }
+
+  /**
+   * Something else needs the badge. An update still streaming stops (the
+   * badge drops the half-written copy, and it starts over later); one that is
+   * already installing finishes first, since the badge restarts anyway.
+   */
+  private async yieldFirmware() {
+    const run = this.fwRun;
+    if (!run) return;
+    const stage = this.fwJob?.stage;
+    if (stage === 'preparing' || stage === 'erasing' || stage === 'sending') this.fwCtl?.abort();
+    await run;
+  }
+
+  private scheduleAutoUpdate(badgeId: string) {
+    if (!this.deps.firmware || this.deps.autoUpdate === false) return;
+    setTimeout(() => void this.autoUpdate(badgeId), this.deps.demoTiming === 'instant' ? 0 : 1_500);
+  }
+
+  /** Installs newer firmware when the badge is connected and nothing else is going on. */
+  private async autoUpdate(badgeId: string) {
+    if (this.fwRun || this.sendsInFlight > 0 || this.connecting) return;
+    const badge = this.badges.get(badgeId);
+    if (!badge || badge.kind !== 'ble' || !(this.conn?.badgeId === badgeId && this.conn.client.connected)) return;
+    const offer = this.firmwareOffer(badgeId);
+    if (!offer?.newer || badge.skipFirmware === offer.to) return;
+    const key = `${badgeId}@${offer.to}`;
+    const tries = this.fwTries.get(key) ?? 0;
+    if (tries >= 3) return;
+    this.fwTries.set(key, tries + 1);
+    await this.updateFirmware(badgeId, { auto: true });
+  }
+
   /** Demo badges only: the simulated badge, for showing its screen in demo mode. */
   demoTag(badgeId: string): FakeTag | undefined {
     return this.demoTags.get(badgeId);
   }
 }
+
+/** The slot to store a new picture in: an empty one, else the one used longest ago (not the one on screen). */
+export function pickSlot(s: Pick<BadgeSlots, 'slots' | 'current'>): number {
+  const empty = s.slots.findIndex((r) => r === null);
+  if (empty >= 0) return empty;
+  let best = -1;
+  s.slots.forEach((r, i) => {
+    if (i !== s.current && (best < 0 || r!.usedAt < s.slots[best]!.usedAt)) best = i;
+  });
+  return best >= 0 ? best : 0;
+}
+
+const settleShow = (p: Promise<number | null>) => settle(p);
 
 async function settle(p: Promise<number | null>): Promise<DisplayOutcome> {
   try {

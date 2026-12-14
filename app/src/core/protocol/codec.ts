@@ -2,6 +2,9 @@
 // All multi-byte fields are little endian.
 
 import {
+  BEGIN_SHOW,
+  Chip,
+  CHIP_NAMES,
   Cmd,
   COMMAND_NAMES,
   ERROR_NAMES,
@@ -12,14 +15,30 @@ import {
   TEMP_MAX,
   TEMP_MIN,
   TEMP_UNKNOWN,
+  UPDATE_ROLLED_BACK,
+  UPDATE_RUNNING_SLOT1,
 } from './constants';
 
-export const encodeBegin = (length: number, format: number = FMT_NATIVE_4BPP): Uint8Array => {
-  const b = new Uint8Array(6);
+/**
+ * BEGIN. Without a slot (and on firmware before 0.6) the picture replaces the
+ * current one and is drawn. With a slot (fw 0.6+) it goes there, and `flags`
+ * (BEGIN_SHOW) says whether to draw it.
+ */
+export const encodeBegin = (
+  length: number,
+  format: number = FMT_NATIVE_4BPP,
+  slot?: number,
+  flags: number = BEGIN_SHOW,
+): Uint8Array => {
+  const b = new Uint8Array(slot === undefined ? 6 : 8);
   const v = new DataView(b.buffer);
   b[0] = Cmd.BEGIN;
   b[1] = format;
   v.setUint32(2, length, true);
+  if (slot !== undefined) {
+    b[6] = slot & 0xff;
+    b[7] = flags & 0xff;
+  }
   return b;
 };
 
@@ -30,7 +49,9 @@ export const encodeEnd = (crc32: number): Uint8Array => {
   return b;
 };
 
-export const encodeShow = () => Uint8Array.of(Cmd.SHOW);
+/** SHOW the current picture, or (fw 0.6+) a stored slot, which then becomes current. */
+export const encodeShow = (slot?: number) =>
+  slot === undefined ? Uint8Array.of(Cmd.SHOW) : Uint8Array.of(Cmd.SHOW, slot & 0xff);
 export const encodeClear = (color: number) => Uint8Array.of(Cmd.CLEAR, color & 0xff);
 export const encodeInfo = () => Uint8Array.of(Cmd.INFO);
 export const encodeAbort = () => Uint8Array.of(Cmd.ABORT);
@@ -54,6 +75,17 @@ export const encodeAuthRequest = () => Uint8Array.of(Cmd.AUTH);
 export const encodeAuthAnswer = (answer: Uint8Array) => withKey(Cmd.AUTH, answer);
 export const encodeUnlock = () => Uint8Array.of(Cmd.UNLOCK);
 
+const withU32 = (op: number, value: number) => {
+  const b = new Uint8Array(5);
+  b[0] = op;
+  new DataView(b.buffer).setUint32(1, value >>> 0, true);
+  return b;
+};
+export const encodeUpdateBegin = (size: number) => withU32(Cmd.UPDATE_BEGIN, size);
+export const encodeUpdateEnd = (crc32: number) => withU32(Cmd.UPDATE_END, crc32);
+export const encodeDelete = (slot: number) => Uint8Array.of(Cmd.DELETE, slot & 0xff);
+export const encodeSlot = (slot: number) => Uint8Array.of(Cmd.SLOT, slot & 0xff);
+
 const i8 = (b: number) => (b << 24) >> 24;
 
 export interface TagInfo {
@@ -76,6 +108,29 @@ export interface TagInfo {
   panelId?: Uint8Array;
   /** undefined: firmware older than 0.4, which has no lock. */
   lock?: LockState;
+  /** undefined: firmware older than 0.6, which keeps one picture. */
+  slots?: SlotsState;
+  /** undefined: firmware older than 0.6, which can't update over Bluetooth. */
+  update?: UpdateState;
+}
+
+export interface SlotsState {
+  count: number;
+  /** Bit n set: slot n holds a picture. */
+  usedMask: number;
+  /** The slot on the panel, or null. */
+  current: number | null;
+}
+
+export interface UpdateState {
+  /** Which of the two app slots the firmware runs from (it alternates with each update). */
+  runningSlot: 0 | 1;
+  /** An update failed to start, and the badge went back to the firmware before it. */
+  rolledBack: boolean;
+  /** Largest firmware image the badge accepts, bytes. */
+  maxFirmware: number;
+  /** Chip id (Chip.*). Firmware 0.6.0 doesn't say; every 0.6.0 badge is an ESP32-C3. */
+  chip: number;
 }
 
 export interface LockState {
@@ -116,8 +171,46 @@ export function parseInfo(data: Uint8Array): TagInfo {
     const f = data[21];
     info.lock = { locked: (f & 1) !== 0, authorized: (f & 2) !== 0 || (f & 1) === 0 };
   }
+  // fw 0.6: slots (22..24), update flags (25), largest firmware (26..29); 0.6.1: chip (30).
+  if (data.length >= 30) {
+    info.slots = { count: data[22], usedMask: data[23], current: data[24] === 0xff ? null : data[24] };
+    info.update = {
+      runningSlot: data[25] & UPDATE_RUNNING_SLOT1 ? 1 : 0,
+      rolledBack: (data[25] & UPDATE_ROLLED_BACK) !== 0,
+      maxFirmware: v.getUint32(26, true),
+      chip: data.length >= 31 ? data[30] : Chip.ESP32C3,
+    };
+  }
   return info;
 }
+
+/** What one picture slot holds (the SLOT event, fw 0.6+). */
+export interface SlotInfo {
+  slot: number;
+  used: boolean;
+  format: number;
+  length: number;
+  /** CRC-32 of the stored frame: the same number as a library item's crc32. */
+  crc32: number;
+}
+
+export function parseSlot(data: Uint8Array): SlotInfo {
+  if (data.length < 13 || data[0] !== Evt.SLOT) throw new Error(`malformed SLOT (${data.length} bytes)`);
+  const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  return {
+    slot: data[2],
+    used: data[3] !== 0,
+    format: data[4],
+    length: v.getUint32(5, true),
+    crc32: v.getUint32(9, true),
+  };
+}
+
+/** Slot numbers in use, from INFO's mask. */
+export const usedSlots = (s: SlotsState): number[] =>
+  Array.from({ length: s.count }, (_, i) => i).filter((i) => (s.usedMask >> i) & 1);
+
+export const supportsSlots = (info: TagInfo) => info.slots !== undefined && info.slots.count > 0;
 
 /** false: the panel didn't answer at boot (wiring). undefined: firmware can't tell. */
 export function panelAnswering(info: TagInfo): boolean | undefined {
@@ -129,6 +222,7 @@ export function panelAnswering(info: TagInfo): boolean | undefined {
 
 export const supportsTemp = (info: TagInfo) => info.tempOverride !== undefined;
 export const supportsLock = (info: TagInfo) => info.lock !== undefined;
+export const supportsUpdate = (info: TagInfo) => info.update !== undefined;
 
 // ---------------------------------------------------------------- logging
 
@@ -139,11 +233,18 @@ const tempStr = (t: number | null | undefined) => (t == null ? 'unknown' : `${t}
 export function describeCommand(data: Uint8Array): string {
   const name = COMMAND_NAMES[data[0]] ?? `0x${data[0]?.toString(16)}`;
   const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  if (data[0] === Cmd.BEGIN && data.length >= 8)
+    return `${name} format ${data[1]}, ${v.getUint32(2, true)} bytes, slot ${data[6]}${data[7] & BEGIN_SHOW ? '' : ' (store only)'}`;
   if (data[0] === Cmd.BEGIN && data.length >= 6)
     return `${name} format ${data[1]}, ${v.getUint32(2, true)} bytes`;
+  if (data[0] === Cmd.SHOW && data.length >= 2) return `${name} slot ${data[1]}`;
   if (data[0] === Cmd.END && data.length >= 5)
     return `${name} crc32 ${v.getUint32(1, true).toString(16).padStart(8, '0')}`;
   if (data[0] === Cmd.CLEAR && data.length >= 2) return `${name} ${data[1]}`;
+  if (data[0] === Cmd.UPDATE_BEGIN && data.length >= 5) return `${name} ${v.getUint32(1, true)} bytes`;
+  if (data[0] === Cmd.UPDATE_END && data.length >= 5)
+    return `${name} crc32 ${v.getUint32(1, true).toString(16).padStart(8, '0')}`;
+  if ((data[0] === Cmd.DELETE || data[0] === Cmd.SLOT) && data.length >= 2) return `${name} ${data[1]}`;
   // Never log key material.
   if ((data[0] === Cmd.LOCK || data[0] === Cmd.AUTH) && data.length > 1) return `${name} (16 bytes)`;
   if (data[0] === Cmd.TEMP && data.length >= 2) {
@@ -159,6 +260,10 @@ export function describeEvent(data: Uint8Array): string {
   if (data[0] === Evt.ERROR) {
     const cmd = data.length > 2 ? (COMMAND_NAMES[data[2]] ?? data[2]) : '?';
     return `${name} ${ERROR_NAMES[data[1]] ?? data[1]} (command ${cmd})`;
+  }
+  if (data[0] === Evt.SLOT && data.length >= 13) {
+    const s = parseSlot(data);
+    return s.used ? `${name} ${s.slot}: ${s.length} bytes, crc32 ${s.crc32.toString(16).padStart(8, '0')}` : `${name} ${s.slot}: empty`;
   }
   if (data[0] === Evt.DISPLAYED && data.length >= 3) {
     const t = i8(data[2]);
@@ -181,6 +286,8 @@ export function describeEvent(data: Uint8Array): string {
       s += i.lock.locked
         ? `, locked${i.lock.authorized ? ' (authorized)' : ''}`
         : ', unlocked';
+    if (i.update)
+      s += `, ${CHIP_NAMES[i.update.chip] ?? `chip ${i.update.chip}`} app slot ${i.update.runningSlot}${i.update.rolledBack ? ' (rolled back)' : ''}`;
     return s;
   }
   return name;
