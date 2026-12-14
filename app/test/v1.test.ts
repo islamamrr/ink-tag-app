@@ -615,5 +615,5 @@ describe('prepare for live previews', () => {
     const ctl = new AbortController();
     ctl.abort();
     await expect(app.prepare(design, { smooth: true, signal: ctl.signal })).rejects.toMatchObject({ name: 'AbortError' });
-  });
+  }, 60_000); // three full conversions; slow CI runners need more than Jest's 5 s
 });
