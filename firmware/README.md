@@ -134,9 +134,10 @@ What to look for: whether only the box flashes (the rest of the picture stays st
 ## Not done yet
 
 - Battery power: the radio advertises all the time and the chip never sleeps. Waking on a button and advertising for a while is the usual pattern.
-- Pairing / ownership, so only the owner's phone can change the badge.
-- Compression for faster uploads (209 KB takes several seconds over BLE).
-- OTA firmware updates (the partition table has room to add them).
+- Compression for faster uploads (209 KB takes several seconds over BLE). In review as firmware 0.7.
+- Signed updates (secure boot with a signing key), before badges are sold. See *Flash layout and wireless updates* above.
+
+Done since this list was first written: the owner lock (0.4) and wireless updates with rollback (0.6).
 
 ## Lock (0.4)
 
