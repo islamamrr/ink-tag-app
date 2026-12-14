@@ -17,6 +17,7 @@
 #include "ble_service.h"
 #include "epd_uc8279.h"
 #include "image_store.h"
+#include "inflate_stream.h"
 #include "lock.h"
 #include "ota_update.h"
 #include "protocol.h"
@@ -37,6 +38,10 @@ static StreamBufferHandle_t s_data;
 static app_state_t s_state = STATE_IDLE;
 static uint8_t s_drain[DRAIN_CHUNK];
 static uint8_t s_begin_flags;  // INKTAG_BEGIN_* of the picture being received
+// The picture arrives deflated (INKTAG_BEGIN_DEFLATE): decoded on the way to flash.
+static bool s_deflate;
+// The compressed stream didn't decode: bytes were lost or mangled on the way.
+static bool s_corrupt;
 
 static uint32_t rd32(const uint8_t *p)
 {
@@ -84,6 +89,7 @@ static void notify_info(void)
                         (ota_update_rolled_back() ? INKTAG_UPDATE_ROLLED_BACK : 0),
         .max_firmware = ota_update_capacity(),
         .chip = CONFIG_IDF_FIRMWARE_CHIP_ID,
+        .features = INKTAG_FEATURE_DEFLATE,
         .temp_override = epd_get_temp_override(),
         .lock_flags = (lock_is_locked() ? INKTAG_LOCK_LOCKED : 0) |
                       (lock_allowed() ? INKTAG_LOCK_AUTHORIZED : 0),
@@ -113,7 +119,18 @@ static size_t drain_data(TickType_t wait)
         return n;
     }
     esp_err_t err = ESP_OK;
-    if (s_state == STATE_RECEIVING) {
+    if (s_state == STATE_RECEIVING && s_deflate) {
+        err = inflate_stream_feed(s_drain, n, image_store_append);
+        if (err == ESP_ERR_INVALID_RESPONSE || err == ESP_ERR_INVALID_SIZE) {
+            // Not a stream that decodes to one frame. Reported as a CRC
+            // mismatch at END, so the phone sends it again more carefully.
+            s_corrupt = true;
+            return n;
+        }
+        if (err == ESP_ERR_INVALID_STATE) {
+            return n;  // already failed; the rest of this upload is discarded
+        }
+    } else if (s_state == STATE_RECEIVING) {
         err = image_store_append(s_drain, n);
     } else if (s_state == STATE_UPDATING) {
         err = ota_update_write(s_drain, n);
@@ -144,6 +161,8 @@ static void stop_receiving(void)
     }
     s_state = STATE_IDLE;
     drain_all();
+    inflate_stream_end();
+    s_deflate = false;
 }
 
 // Six bands of 88 rows: black, white, yellow, red, blue, green.
@@ -301,8 +320,12 @@ static void handle_command(const uint8_t *cmd, size_t len)
         uint32_t length = rd32(&cmd[2]);
         // Firmware 0.6 adds a slot and flags. Without them (older apps) the
         // picture replaces the current one, or goes to slot 0, and is drawn.
+        // 0.7 adds INKTAG_SLOT_DEFAULT, so a compressed upload can go there too.
         uint8_t current = image_store_current();
-        uint8_t slot = len >= 7 ? cmd[6] : (current != IMAGE_SLOT_NONE ? current : 0);
+        uint8_t slot = len >= 7 ? cmd[6] : INKTAG_SLOT_DEFAULT;
+        if (slot == INKTAG_SLOT_DEFAULT) {
+            slot = current != IMAGE_SLOT_NONE ? current : 0;
+        }
         uint8_t flags = len >= 8 ? cmd[7] : INKTAG_BEGIN_SHOW;
         if (slot >= image_store_slot_count()) {
             notify_error(INKTAG_ERR_BAD_SLOT, cmd[0]);
@@ -317,14 +340,24 @@ static void handle_command(const uint8_t *cmd, size_t len)
             return;
         }
         stop_receiving();  // discard anything left over from a previous attempt
+        bool deflate = (flags & INKTAG_BEGIN_DEFLATE) != 0;
+        if (deflate && inflate_stream_begin() != ESP_OK) {
+            ESP_LOGE(TAG, "no memory for the decoder");
+            notify_error(INKTAG_ERR_FLASH, cmd[0]);
+            return;
+        }
         if (image_store_begin(slot, format, length) != ESP_OK) {
+            inflate_stream_end();
             notify_error(INKTAG_ERR_FLASH, cmd[0]);
             return;
         }
         s_overflow = false;
+        s_corrupt = false;
+        s_deflate = deflate;
         s_begin_flags = flags;
         s_state = STATE_RECEIVING;
-        ESP_LOGI(TAG, "receiving %lu bytes into slot %u", (unsigned long)length, slot);
+        ESP_LOGI(TAG, "receiving %lu bytes into slot %u%s", (unsigned long)length, slot,
+                 deflate ? ", compressed" : "");
         notify(INKTAG_EVT_READY, INKTAG_OK);
         break;
     }
@@ -341,8 +374,22 @@ static void handle_command(const uint8_t *cmd, size_t len)
         // Every data write was queued before this command, so drain them first.
         drain_all();
         s_state = STATE_IDLE;
+        bool deflate = s_deflate, corrupt = s_corrupt, complete = inflate_stream_done();
+        inflate_stream_end();
+        s_deflate = false;
         if (s_overflow) {
             notify_error(INKTAG_ERR_OVERFLOW, cmd[0]);
+            return;
+        }
+        if (deflate && corrupt) {
+            notify_error(INKTAG_ERR_CRC, cmd[0]);
+            return;
+        }
+        if (deflate && !complete) {
+            // The stream stopped short: some of it never arrived.
+            ESP_LOGW(TAG, "compressed upload ended early, %u bytes decoded",
+                     (unsigned)image_store_written());
+            notify_error(INKTAG_ERR_BAD_LENGTH, cmd[0]);
             return;
         }
         uint8_t slot = IMAGE_SLOT_NONE;

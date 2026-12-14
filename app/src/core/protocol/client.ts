@@ -28,7 +28,9 @@ import {
   type SlotInfo,
   type TagInfo,
 } from './codec';
+import { deflateFrame } from './compress';
 import {
+  BEGIN_DEFLATE,
   BEGIN_SHOW,
   ErrorCode,
   Evt,
@@ -37,6 +39,7 @@ import {
   LOCK_KEY_BYTES,
   MAX_ATTR_LEN,
   PROTOCOL_VERSION,
+  SLOT_DEFAULT,
 } from './constants';
 import { crc32 } from './crc32';
 import { hmacSha256 } from '../util/sha256';
@@ -86,6 +89,11 @@ export interface UploadOptions {
   slot?: number;
   /** With a slot: draw it once stored (default), or only store it. */
   draw?: boolean;
+  /**
+   * Send the frame deflated (fw 0.7+, check supportsDeflate(info) first: older
+   * firmware would store the compressed bytes as the picture and fail the CRC).
+   */
+  compress?: boolean;
 }
 
 /** Where a firmware update is. After 'restarting' the badge drops the connection. */
@@ -108,7 +116,18 @@ export type DisplayOutcome =
 export interface UploadResult {
   /** Seconds spent streaming the frame (last attempt). */
   sendSeconds: number;
+  /** Bytes on the air per second while streaming (compressed bytes when compressed). */
   bytesPerSecond: number;
+  /** Whether the frame went deflated. */
+  compressed: boolean;
+  /** Bytes written to the Data characteristic in the last attempt. */
+  wireBytes: number;
+  /** The frame's own size. */
+  frameBytes: number;
+  /** Milliseconds spent compressing on the phone (0 when not compressed). */
+  compressMs: number;
+  /** Seconds from BEGIN to RECEIVED in the last attempt: erase, send, verify. */
+  uploadSeconds: number;
   chunkSize: number;
   /** Attempts made, 2 if a CRC mismatch was retried in safe mode. */
   attempts: number;
@@ -356,10 +375,25 @@ export class TagClient {
       let attempts = 0;
       let safe = opts.safe ?? false;
       let stats: Omit<UploadResult, 'displayed' | 'attempts'>;
+      // Compressed once, reused by a retry.
+      let payload = frame;
+      let compressMs = 0;
+      if (opts.compress) {
+        const t0 = Date.now();
+        payload = deflateFrame(frame);
+        compressMs = Date.now() - t0;
+        this.log(
+          'info',
+          `compressed ${frame.length} bytes to ${payload.length} (${(frame.length / payload.length).toFixed(1)}x) in ${compressMs} ms`,
+        );
+      }
       for (;;) {
         attempts++;
         try {
-          stats = await this.uploadOnce(frame, safe, opts, attempts, () => (began = true));
+          stats = {
+            ...(await this.uploadOnce(frame, payload, safe, opts, attempts, () => (began = true))),
+            compressMs,
+          };
           break;
         } catch (e) {
           // A chunk written without response can be lost on the way: the badge
@@ -410,23 +444,36 @@ export class TagClient {
 
   private async uploadOnce(
     frame: Uint8Array,
+    payload: Uint8Array,
     safe: boolean,
     opts: UploadOptions,
     attempt: number,
     onBegan: () => void,
   ) {
     const { signal, onProgress, onStage, ackEvery = 32 } = opts;
+    const compressed = payload !== frame;
+    const t0 = Date.now();
     onStage?.('erasing', attempt);
-    await this.beginWithRetry(frame.length, signal, opts.slot, opts.draw === false ? 0 : BEGIN_SHOW);
+    let flags = opts.draw === false ? 0 : BEGIN_SHOW;
+    if (compressed) flags |= BEGIN_DEFLATE;
+    // Flags need a slot byte before them; SLOT_DEFAULT keeps "the current picture".
+    const slot = opts.slot ?? (compressed ? SLOT_DEFAULT : undefined);
+    await this.beginWithRetry(frame.length, signal, slot, flags);
     onBegan();
     onStage?.('sending', attempt);
 
-    const stats = await this.streamData(frame, safe, signal, onProgress, ackEvery);
+    const stats = await this.streamData(payload, safe, signal, onProgress, ackEvery);
 
     onStage?.('verifying', attempt);
     await this.send(encodeEnd(crc32(frame)));
     await this.expect(Evt.RECEIVED, this.timeouts.received, signal);
-    return stats;
+    return {
+      ...stats,
+      compressed,
+      wireBytes: payload.length,
+      frameBytes: frame.length,
+      uploadSeconds: (Date.now() - t0) / 1000,
+    };
   }
 
   /** Writes `data` to the Data characteristic in MTU-sized chunks. */

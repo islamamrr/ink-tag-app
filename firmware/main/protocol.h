@@ -6,8 +6,8 @@
 
 #define INKTAG_PROTOCOL_VERSION 1
 #define INKTAG_FW_VERSION_MAJOR 0
-#define INKTAG_FW_VERSION_MINOR 6
-#define INKTAG_FW_VERSION_PATCH 1
+#define INKTAG_FW_VERSION_MINOR 7
+#define INKTAG_FW_VERSION_PATCH 0
 
 // 128-bit UUIDs, written here in the usual string order:
 //   service  b5a10000-6e6b-4a7a-9c3e-1f2a3b4c5d6e
@@ -29,6 +29,7 @@
 // Commands written to the control characteristic: [opcode][args...]
 enum {
     INKTAG_CMD_BEGIN = 0x01, // u8 format, u32 length[, u8 slot, u8 flags (fw 0.6+)]. Erases the slot, then notifies READY.
+                             // length is the frame's, also when the data is compressed (INKTAG_BEGIN_DEFLATE).
     INKTAG_CMD_END   = 0x02, // u32 crc32 (zlib) of the whole image. Verifies, stores, refreshes.
     INKTAG_CMD_SHOW  = 0x03, // [u8 slot (fw 0.6+)]: draw a stored picture (default: the current one)
     INKTAG_CMD_CLEAR = 0x04, // u8 color: fill the panel with one color (storage untouched)
@@ -52,6 +53,12 @@ enum {
 
 // BEGIN flags (fw 0.6+)
 #define INKTAG_BEGIN_SHOW 0x01  // draw the picture once it arrives (BEGIN without flags: always)
+#define INKTAG_BEGIN_DEFLATE 0x02  // fw 0.7+: the data is a raw deflate stream (RFC 1951) of the
+                                   // frame; length and END's CRC are still the frame's own.
+                                   // Only send it when INFO's features have INKTAG_FEATURE_DEFLATE.
+// BEGIN slot value for "the current picture, or slot 0" (fw 0.7+), so flags can
+// be sent without choosing a slot.
+#define INKTAG_SLOT_DEFAULT 0xFF
 
 // Notifications on the control characteristic: [event][status][payload...]
 enum {
@@ -91,6 +98,9 @@ enum {
 #define INKTAG_LOCK_LOCKED     0x01  // an owner key is set
 #define INKTAG_LOCK_AUTHORIZED 0x02  // this connection may change the badge
 
+// inktag_info_t.features (fw 0.7+)
+#define INKTAG_FEATURE_DEFLATE 0x01  // BEGIN accepts INKTAG_BEGIN_DEFLATE
+
 typedef struct __attribute__((packed)) {
     uint8_t event;          // INKTAG_EVT_INFO
     uint8_t status;         // INKTAG_OK
@@ -111,5 +121,6 @@ typedef struct __attribute__((packed)) {
     uint8_t update_flags;   // INKTAG_UPDATE_* (fw 0.6+)
     uint32_t max_firmware;  // largest firmware image accepted, bytes (fw 0.6+)
     uint8_t chip;           // chip id as in the firmware image header: 5 = ESP32-C3, 13 = ESP32-C6 (fw 0.6.1+)
+    uint8_t features;       // INKTAG_FEATURE_* (fw 0.7+)
 } inktag_info_t;
-_Static_assert(sizeof(inktag_info_t) == 31, "INFO layout is part of the protocol");
+_Static_assert(sizeof(inktag_info_t) == 32, "INFO layout is part of the protocol");

@@ -338,6 +338,17 @@ into git.
   placeholders. The bundle id can't change after the first store release, so
   set the final brand before then.
 
+- **Compressed uploads** (badge firmware 0.7+): the frame goes as a raw
+  deflate stream (`src/core/protocol/compress.ts`, fflate level 4), about 4x
+  smaller for a photo, and the badge decodes it into flash. Only when INFO's
+  features say the badge takes it; older badges get the frame as before.
+  The app carries firmware 0.7.0 and installs it on its own.
+- **Upload speed test (temporary)**: Settings shows average upload times
+  compressed vs uncompressed, with a switch to send the old way. It exists
+  only to measure compression on a real badge; remove it afterwards: delete
+  `src/core/model/uploadStats.ts` and `src/ui/uploadSpeedTest.tsx` and every
+  line tagged `TEMP-UPLOAD-METRIC`.
+
 ## Not done yet / to check on a phone
 
 - Nothing has run on a phone yet. The bundle builds for Android and iOS

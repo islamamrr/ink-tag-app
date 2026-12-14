@@ -138,6 +138,16 @@ export const LOCK_KEY_BYTES = 16;
 /** INFO update flags (fw 0.6+). */
 /** BEGIN flags (fw 0.6+), bit 0: draw the picture once it has arrived. Without it, only store it. */
 export const BEGIN_SHOW = 0x01;
+/**
+ * BEGIN flags (fw 0.7+), bit 1: the data is the frame as a raw deflate stream
+ * (RFC 1951). BEGIN's length and END's CRC stay the frame's own. Only for
+ * badges whose INFO has FEATURE_DEFLATE.
+ */
+export const BEGIN_DEFLATE = 0x02;
+/** BEGIN slot (fw 0.7+): the current picture, or slot 0. Lets flags go without choosing a slot. */
+export const SLOT_DEFAULT = 0xff;
+/** INFO features (fw 0.7+), bit 0: BEGIN takes BEGIN_DEFLATE. */
+export const FEATURE_DEFLATE = 0x01;
 /** INFO's "no current slot" (fw 0.6+). */
 export const SLOT_NONE = 0xff;
 

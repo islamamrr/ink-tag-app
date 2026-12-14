@@ -2,6 +2,7 @@
 // All multi-byte fields are little endian.
 
 import {
+  BEGIN_DEFLATE,
   BEGIN_SHOW,
   Chip,
   CHIP_NAMES,
@@ -10,6 +11,7 @@ import {
   ERROR_NAMES,
   EVENT_NAMES,
   Evt,
+  FEATURE_DEFLATE,
   FMT_NATIVE_4BPP,
   LOCK_KEY_BYTES,
   TEMP_MAX,
@@ -112,6 +114,8 @@ export interface TagInfo {
   slots?: SlotsState;
   /** undefined: firmware older than 0.6, which can't update over Bluetooth. */
   update?: UpdateState;
+  /** FEATURE_* bits (fw 0.7+); 0 on older firmware. */
+  features: number;
 }
 
 export interface SlotsState {
@@ -159,6 +163,7 @@ export function parseInfo(data: Uint8Array): TagInfo {
     hasImage: data[11] !== 0,
     temperature: i8(data[12]) === TEMP_UNKNOWN ? null : i8(data[12]),
     maxLength: v.getUint32(13, true),
+    features: 0,
   };
   // fw 0.2 appends the override (byte 17), fw 0.3 then the panel id (18..20).
   if (data.length > INFO_BASE_SIZE) {
@@ -181,6 +186,8 @@ export function parseInfo(data: Uint8Array): TagInfo {
       chip: data.length >= 31 ? data[30] : Chip.ESP32C3,
     };
   }
+  // fw 0.7: features (31).
+  if (data.length >= 32) info.features = data[31];
   return info;
 }
 
@@ -223,6 +230,8 @@ export function panelAnswering(info: TagInfo): boolean | undefined {
 export const supportsTemp = (info: TagInfo) => info.tempOverride !== undefined;
 export const supportsLock = (info: TagInfo) => info.lock !== undefined;
 export const supportsUpdate = (info: TagInfo) => info.update !== undefined;
+/** Fw 0.7+: takes pictures as a deflate stream (BEGIN_DEFLATE). */
+export const supportsDeflate = (info: TagInfo) => (info.features & FEATURE_DEFLATE) !== 0;
 
 // ---------------------------------------------------------------- logging
 
@@ -234,7 +243,7 @@ export function describeCommand(data: Uint8Array): string {
   const name = COMMAND_NAMES[data[0]] ?? `0x${data[0]?.toString(16)}`;
   const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
   if (data[0] === Cmd.BEGIN && data.length >= 8)
-    return `${name} format ${data[1]}, ${v.getUint32(2, true)} bytes, slot ${data[6]}${data[7] & BEGIN_SHOW ? '' : ' (store only)'}`;
+    return `${name} format ${data[1]}, ${v.getUint32(2, true)} bytes, slot ${data[6] === 0xff ? 'default' : data[6]}${data[7] & BEGIN_SHOW ? '' : ' (store only)'}${data[7] & BEGIN_DEFLATE ? ', compressed' : ''}`;
   if (data[0] === Cmd.BEGIN && data.length >= 6)
     return `${name} format ${data[1]}, ${v.getUint32(2, true)} bytes`;
   if (data[0] === Cmd.SHOW && data.length >= 2) return `${name} slot ${data[1]}`;
@@ -286,6 +295,7 @@ export function describeEvent(data: Uint8Array): string {
       s += i.lock.locked
         ? `, locked${i.lock.authorized ? ' (authorized)' : ''}`
         : ', unlocked';
+    if (supportsDeflate(i)) s += ', compression';
     if (i.update)
       s += `, ${CHIP_NAMES[i.update.chip] ?? `chip ${i.update.chip}`} app slot ${i.update.runningSlot}${i.update.rolledBack ? ' (rolled back)' : ''}`;
     return s;
