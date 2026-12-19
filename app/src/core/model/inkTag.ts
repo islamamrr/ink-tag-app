@@ -9,11 +9,11 @@
 // keys, and Storage for files.
 
 import { compile, type DrawOp, type Scene } from '../design/scene';
-import { STYLES, type PictureStyle } from '../design/styles';
+import { styleSpec, type PictureStyle } from '../design/styles';
 import { helloScene, type BadgeUse } from '../design/templates';
 import { frameToRgba, type Orientation } from '../imaging/frame';
 import { SCREEN_PALETTE } from '../imaging/palette';
-import { convertFitted, type Converted } from '../imaging/pipeline';
+import { convertFitted, convertFittedAsync, type Converted } from '../imaging/pipeline';
 import type { RgbaImage } from '../imaging/rgba';
 import { type DisplayOutcome, type Log, TagClient } from '../protocol/client';
 import { compareVersions } from '../firmware/image';
@@ -492,14 +492,15 @@ export class InkTag {
    * Draws and dithers a design: what the badge will show, before sending.
    * Used for the Photo / On badge toggle.
    */
-  async prepare(design: Pick<Design, 'scene' | 'style'>): Promise<Prepared> {
+  async prepare(design: Pick<Design, 'scene' | 'style'>, run: { signal?: AbortSignal; smooth?: boolean } = {}): Promise<Prepared> {
     const { renderer } = this.deps;
     const ops = compile(design.scene, renderer.measure);
     const rendered = await renderer.draw(design.scene, ops, (id) => this.library.photo(id));
-    const converted = convertFitted(rendered, {
-      orientation: design.scene.orientation,
-      dither: STYLES[design.style].dither,
-    });
+    const spec = styleSpec(design.style);
+    const opts = { orientation: design.scene.orientation, look: spec.look, sharpen: spec.sharpen, dither: spec.dither };
+    // For live previews (`smooth`): in small steps so touches and animations stay smooth,
+    // and stoppable when the design changes again. Sending converts in one go, as before.
+    const converted = run.smooth ? await convertFittedAsync(rendered, opts, { signal: run.signal }) : convertFitted(rendered, opts);
     return { converted, rendered };
   }
 
