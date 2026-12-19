@@ -4,21 +4,26 @@
 // then notifies READY, data outside an upload is dropped, END checks length
 // and CRC, then RECEIVED, a refresh, and DISPLAYED.
 
+import { Inflate } from 'fflate';
+
 import { compareVersions, parseFirmwareImage } from '../firmware/image';
 import { lockAnswer } from '../protocol/client';
 import { crc32 } from '../protocol/crc32';
 import {
+  BEGIN_DEFLATE,
   BEGIN_SHOW,
   Chip,
   Cmd,
   ErrorCode,
   Evt,
+  FEATURE_DEFLATE,
   FMT_NATIVE_4BPP,
   FRAME_BYTES,
   LOCK_KEY_BYTES,
   PANEL_HEIGHT,
   PANEL_WIDTH,
   PROTOCOL_VERSION,
+  SLOT_DEFAULT,
   SLOT_NONE,
   TEMP_UNKNOWN,
   UPDATE_ROLLED_BACK,
@@ -97,6 +102,11 @@ export class FakeTag {
   private buf = new Uint8Array(FRAME_BYTES);
   private received = 0;
   private overflow = false;
+  /** Fw 0.7+: this upload arrives deflated and is decoded as it comes, like the badge does. */
+  private inflate: Inflate | null = null;
+  private corrupt = false;
+  /** Bytes that came over the air in the last upload (compressed or not). */
+  wireBytes = 0;
 
   constructor(opts: FakeTagOptions = {}) {
     this.timing = opts.timing ?? 'fast';
@@ -167,6 +177,22 @@ export class FakeTag {
       return;
     }
     if (!this.receiving) return;
+    this.wireBytes += chunk.length;
+    if (this.inflate) {
+      if (this.corrupt) return;
+      if (this.corruptNextUpload) {
+        this.corruptNextUpload = false;
+        chunk = chunk.slice();
+        chunk[chunk.length >> 1] ^= 0x55;
+        this.log('W sim: corrupted one byte on purpose');
+      }
+      try {
+        this.inflate.push(chunk);
+      } catch {
+        this.corrupt = true;
+      }
+      return;
+    }
     if (this.received + chunk.length > FRAME_BYTES) {
       this.overflow = true;
       return;
@@ -184,6 +210,7 @@ export class FakeTag {
   /** The link dropped: an upload in progress is cancelled, as on the badge. */
   disconnected() {
     this.receiving = false;
+    this.inflate = null;
     this.stopUpdate();
     this.authorized = false;
     this.nonce = null;
@@ -229,7 +256,10 @@ export class FakeTag {
         const length = v.getUint32(2, true);
         // fw 0.6: optional slot and flags; without them the current picture is replaced and drawn.
         const withSlot = this.atLeast(0, 6) && cmd.length >= 7;
-        const slot = withSlot ? cmd[6] : (this.current ?? 0);
+        // fw 0.7: SLOT_DEFAULT is the same as leaving the slot out.
+        const slotByte = withSlot && !(this.atLeast(0, 7) && cmd[6] === SLOT_DEFAULT) ? cmd[6] : null;
+        const slot = slotByte ?? this.current ?? 0;
+        const deflate = this.atLeast(0, 7) && cmd.length >= 8 && (cmd[7] & BEGIN_DEFLATE) !== 0;
         if (slot >= this.slotCount) return error(ErrorCode.BAD_SLOT);
         if (length !== FRAME_BYTES) return error(2);
         this.receiving = false; // a new BEGIN discards an unfinished upload
@@ -240,9 +270,22 @@ export class FakeTag {
         this.drawAfter = !withSlot || cmd.length < 8 || (cmd[7] & BEGIN_SHOW) !== 0;
         await sleep(DELAYS[this.timing].erase);
         this.received = 0;
+        this.wireBytes = 0;
         this.overflow = false;
+        this.corrupt = false;
+        this.inflate = null;
+        if (deflate) {
+          this.inflate = new Inflate((out) => {
+            if (this.received + out.length > FRAME_BYTES) {
+              this.corrupt = true; // decodes to more than a frame
+              return;
+            }
+            this.buf.set(out, this.received);
+            this.received += out.length;
+          });
+        }
         this.receiving = true;
-        this.log(`I inktag: receiving ${length} bytes`);
+        this.log(`I inktag: receiving ${length} bytes${deflate ? ', compressed' : ''}`);
         return notify(Uint8Array.of(Evt.READY, 0));
       }
       case Cmd.END: {
@@ -250,6 +293,18 @@ export class FakeTag {
         if (!this.receiving) return error(3);
         this.receiving = false;
         if (this.overflow) return error(4);
+        const inflate = this.inflate;
+        this.inflate = null;
+        if (inflate) {
+          if (this.corrupt) return error(ErrorCode.CRC);
+          try {
+            inflate.push(new Uint8Array(0), true); // throws if the stream stopped short
+          } catch {
+            this.log(`W inktag: compressed upload ended early, ${this.received} bytes decoded`);
+            return error(ErrorCode.BAD_LENGTH);
+          }
+          if (this.corrupt) return error(ErrorCode.CRC);
+        }
         if (this.received !== FRAME_BYTES) {
           this.log(`W store: got ${this.received} of ${FRAME_BYTES} bytes`);
           return error(2);
@@ -298,6 +353,7 @@ export class FakeTag {
         return notify(this.info());
       case Cmd.ABORT:
         this.receiving = false;
+        this.inflate = null;
         this.stopUpdate();
         this.log('I inktag: upload aborted');
         return;
@@ -353,6 +409,7 @@ export class FakeTag {
         const size = v.getUint32(1, true);
         if (size === 0 || size > FAKE_MAX_FIRMWARE) return error(ErrorCode.BAD_LENGTH);
         this.receiving = false;
+        this.inflate = null;
         this.stopUpdate();
         await sleep(DELAYS[this.timing].erase);
         this.update = new Uint8Array(size);
@@ -425,17 +482,15 @@ export class FakeTag {
   }
 
   info(): Uint8Array {
-    const size = this.atLeast(0, 6, 1)
-      ? 31
-      : this.atLeast(0, 6)
-        ? 30
-        : this.atLeast(0, 4)
-          ? 22
-          : this.atLeast(0, 3)
-            ? 21
-            : this.atLeast(0, 2)
-              ? 18
-              : 17;
+    const sizes: [[number, number, number], number][] = [
+      [[0, 7, 0], 32],
+      [[0, 6, 1], 31],
+      [[0, 6, 0], 30],
+      [[0, 4, 0], 22],
+      [[0, 3, 0], 21],
+      [[0, 2, 0], 18],
+    ];
+    const size = sizes.find(([v]) => this.atLeast(...v))?.[1] ?? 17;
     const b = new Uint8Array(size);
     const v = new DataView(b.buffer);
     b.set([Evt.INFO, 0, PROTOCOL_VERSION, ...this.firmware]);
@@ -456,6 +511,7 @@ export class FakeTag {
       v.setUint32(26, FAKE_MAX_FIRMWARE, true);
     }
     if (size >= 31) b[30] = this.chip;
+    if (size >= 32) b[31] = FEATURE_DEFLATE;
     return b;
   }
 }

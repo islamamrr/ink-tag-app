@@ -8,6 +8,7 @@ the app's image pipeline and BLE protocol (docs/PROTOCOL.md).
     python inktag.py convert photo.jpg --preview preview.png --out photo.bin
     python inktag.py send photo.jpg            # first Ink Tag found nearby
     python inktag.py send photo.jpg --name InkTag-1A2B
+    python inktag.py send photo.jpg --raw      # uncompressed, even to firmware 0.7+
     python inktag.py clear white
     python inktag.py show
     python inktag.py info
@@ -63,6 +64,9 @@ EVT_READY, EVT_RECEIVED, EVT_DISPLAYED, EVT_INFO, EVT_ERROR = 0x81, 0x82, 0x83, 
 EVT_WINDOW = 0x86
 EVT_UPDATED, EVT_SLOT = 0x87, 0x88
 BEGIN_SHOW = 0x01                 # BEGIN flags: draw the picture once it arrives
+BEGIN_DEFLATE = 0x02              # BEGIN flags: the data is a raw deflate stream (firmware 0.7+)
+SLOT_DEFAULT = 0xFF               # BEGIN slot: the current picture (firmware 0.7+)
+FEATURE_DEFLATE = 0x01            # INFO features (byte 31, firmware 0.7+)
 
 # Window test (firmware 0.5+): see docs/PROTOCOL.md
 WINDOW_STRIPES = 0x10             # fill the box with six color stripes
@@ -204,6 +208,8 @@ async def run_ble(args, frame=None):
                       + (", a failed update was rolled back" if uflags & 2 else ""))
             if len(m) >= 31:   # firmware 0.6.1+: chip id
                 print(f"chip: {ESP_CHIPS.get(m[30], f'id {m[30]}')}")
+            if len(m) >= 32:   # firmware 0.7+: features
+                print(f"compressed uploads: {'yes' if m[31] & FEATURE_DEFLATE else 'no'}")
             return
 
         if args.cmd == "slots":
@@ -275,18 +281,28 @@ async def run_ble(args, frame=None):
         elif args.cmd == "show":
             await tag.command(bytes([CMD_SHOW] if args.slot is None else [CMD_SHOW, args.slot]))
         else:
-            if args.slot is None:
+            # Firmware 0.7+ takes the frame compressed: about 4x fewer bytes for a photo.
+            await tag.command(bytes([CMD_INFO]))
+            m = await tag.expect(EVT_INFO, 5)
+            deflate = not args.raw and len(m) >= 32 and m[31] & FEATURE_DEFLATE
+            payload = frame
+            if deflate:
+                c = zlib.compressobj(6, zlib.DEFLATED, -15)
+                payload = c.compress(frame) + c.flush()
+                print(f"compressed to {len(payload)} bytes ({len(frame) / len(payload):.1f}x)")
+            if args.slot is None and not deflate:
                 await tag.command(struct.pack("<BBI", CMD_BEGIN, FMT_NATIVE_4BPP, len(frame)))
             else:
-                await tag.command(struct.pack("<BBIBB", CMD_BEGIN, FMT_NATIVE_4BPP, len(frame),
-                                              args.slot, 0 if args.keep else BEGIN_SHOW))
+                flags = (0 if args.keep else BEGIN_SHOW) | (BEGIN_DEFLATE if deflate else 0)
+                slot = SLOT_DEFAULT if args.slot is None else args.slot
+                await tag.command(struct.pack("<BBIBB", CMD_BEGIN, FMT_NATIVE_4BPP, len(frame), slot, flags))
             await tag.expect(EVT_READY, 15)
             chunk = client.mtu_size - 3
-            print(f"sending {len(frame)} bytes in {chunk}-byte chunks")
+            print(f"sending {len(payload)} bytes in {chunk}-byte chunks")
             loop = asyncio.get_running_loop()
             t0 = loop.time()
-            for i, off in enumerate(range(0, len(frame), chunk)):
-                await client.write_gatt_char(UUID_DATA, frame[off:off + chunk],
+            for i, off in enumerate(range(0, len(payload), chunk)):
+                await client.write_gatt_char(UUID_DATA, payload[off:off + chunk],
                                              response=args.safe or i % 32 == 31)
             print(f"sent in {loop.time() - t0:.1f} s")
             await tag.command(struct.pack("<BI", CMD_END, zlib.crc32(frame)))
@@ -325,6 +341,7 @@ def main():
     p.add_argument("--safe", action="store_true", help="acknowledge every chunk (slower, for flaky links)")
     p.add_argument("--slot", type=int, help="picture slot to store it in (firmware 0.6+; default: the current one)")
     p.add_argument("--keep", action="store_true", help="store it without drawing it (needs --slot)")
+    p.add_argument("--raw", action="store_true", help="send it uncompressed even if the badge takes compression")
 
     p = sub.add_parser("show", help="redraw a stored picture")
     p.add_argument("--slot", type=int, help="which slot (firmware 0.6+; default: the current one)")

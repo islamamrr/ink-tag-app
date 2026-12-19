@@ -17,7 +17,7 @@ import { convertFitted, convertFittedAsync, type Converted } from '../imaging/pi
 import type { RgbaImage } from '../imaging/rgba';
 import { type DisplayOutcome, type Log, TagClient } from '../protocol/client';
 import { compareVersions } from '../firmware/image';
-import { supportsLock, supportsSlots, supportsUpdate, type TagInfo } from '../protocol/codec';
+import { supportsDeflate, supportsLock, supportsSlots, supportsUpdate, type TagInfo } from '../protocol/codec';
 import { crc32 } from '../protocol/crc32';
 import { Color, type ColorName, PROTOCOL_VERSION } from '../protocol/constants';
 import {
@@ -49,6 +49,7 @@ import {
 import { DEFAULT_TIMINGS, ProgressTracker, type SendProgress, type Timings } from './progress';
 import { proximity, type ProximityInfo } from './proximity';
 import { checkScreen, type ScreenCheck } from './screenCheck';
+import { compareUploads, sampleOf, UPLOAD_LOG_MAX, type UploadComparison, type UploadSample } from './uploadStats'; // TEMP-UPLOAD-METRIC
 import { JsonDoc, newId, type Storage } from './storage';
 
 // ------------------------------------------------------------------ dependencies
@@ -171,6 +172,10 @@ export interface BadgeSlots {
 
 interface Settings {
   timings: Timings;
+  /** Send pictures deflated to badges that take it (fw 0.7+). On unless turned off. */
+  compressUploads?: boolean;
+  /** TEMP-UPLOAD-METRIC: recent uploads, for the compressed vs uncompressed comparison. */
+  uploadLog?: UploadSample[];
 }
 
 // ------------------------------------------------------------------ the service
@@ -397,7 +402,7 @@ export class InkTag {
     if (badge.kind === 'demo') {
       let tag = this.demoTags.get(badge.id);
       if (!tag) {
-        tag = new FakeTag({ timing: this.deps.demoTiming ?? 'fast', firmware: [0, 6, 1] });
+        tag = new FakeTag({ timing: this.deps.demoTiming ?? 'fast', firmware: [0, 7, 0] });
         this.demoTags.set(badge.id, tag);
       }
       const link = new SimLink(tag, { bytesPerSecond: this.deps.demoTiming === 'instant' ? 0 : 24 * 1024 });
@@ -629,13 +634,16 @@ export class InkTag {
       }
 
       // 4. Upload: erase, send, verify.
+      const compress = this.compressUploads() && supportsDeflate(this.conn!.info);
       const up = await client.upload(frame, {
         signal: opts.signal,
         onStage: (s, attempt) => tracker.enter(s, attempt),
         onProgress: (sent, total) => tracker.bytes(sent, total),
         slot,
         draw,
+        compress,
       });
+      await this.recordUpload(sampleOf(up, this.now())); // TEMP-UPLOAD-METRIC
 
       // 5. Stored: record it, then follow the refresh.
       if (slot !== undefined) await this.noteSlot(badgeId, slot, { crc32: crc, itemId: item.id }, draw);
@@ -669,6 +677,42 @@ export class InkTag {
       throw e;
     }
   }
+
+  // ------------------------------------------------------------ compressed uploads
+
+  /** Pictures go deflated to badges that take it (fw 0.7+). On by default. */
+  compressUploads(): boolean {
+    return this.settings.compressUploads ?? true;
+  }
+
+  async setCompressUploads(on: boolean) {
+    this.settings.compressUploads = on;
+    await this.settingsFile.save(this.settings).catch(() => {});
+    this.emit();
+  }
+
+  // TEMP-UPLOAD-METRIC: start. The comparison shown under Settings › Upload speed test.
+  uploadComparison(): UploadComparison {
+    return compareUploads(this.settings.uploadLog ?? []);
+  }
+
+  async clearUploadLog() {
+    this.settings.uploadLog = [];
+    await this.settingsFile.save(this.settings).catch(() => {});
+    this.emit();
+  }
+
+  private async recordUpload(sample: UploadSample) {
+    this.settings.uploadLog = [...(this.settings.uploadLog ?? []), sample].slice(-UPLOAD_LOG_MAX);
+    this.log(
+      'info',
+      `upload ${sample.compressed ? 'compressed' : 'uncompressed'}: ${sample.wireBytes} bytes over the air, ` +
+        `${sample.sendSeconds.toFixed(1)} s sending, ${sample.uploadSeconds.toFixed(1)} s in all`,
+    );
+    await this.settingsFile.save(this.settings).catch(() => {});
+    this.emit();
+  }
+  // TEMP-UPLOAD-METRIC: end.
 
   /** After RECEIVED (or SHOW): records the refresh's outcome and the learned timings. */
   private followRefresh(badgeId: string, tracker: ProgressTracker, refresh: Promise<DisplayOutcome>) {

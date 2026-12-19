@@ -11,6 +11,7 @@ import { Chips, Group, H, Label, ListRow, Screen, T, ToggleRow, Wordmark } from 
 import { useNav } from '../nav';
 import { InkStrip } from '../print';
 import { useServices } from '../services';
+import { UploadSpeedTest } from '../uploadSpeedTest'; // TEMP-UPLOAD-METRIC
 
 export function SettingsScreen() {
   const { app, state, badge } = useServices();
@@ -27,6 +28,7 @@ export function SettingsScreen() {
         </View>
         <ListRow label="Send from Photos goes to" value={badge?.name ?? 'No badge yet'} last />
       </Group>
+      <UploadSpeedTest /> {/* TEMP-UPLOAD-METRIC */}
       <Label>Badges</Label>
       <Group>
         <ListRow label="Add another badge" onPress={() => nav.push({ name: 'setup' })} />

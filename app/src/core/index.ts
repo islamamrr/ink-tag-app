@@ -4,6 +4,7 @@ export * from './protocol/codec';
 export * from './protocol/errors';
 export * from './protocol/client';
 export * from './protocol/crc32';
+export * from './protocol/compress';
 export * from './firmware/image';
 export type { Link, Unsubscribe } from './transport/link';
 export type { Advertisement, Radio, RadioState } from './transport/radio';
@@ -42,3 +43,4 @@ export * from './model/firmware';
 export * from './model/inkTag';
 export * from './model/live';
 export * from './model/appState';
+export * from './model/uploadStats'; // TEMP-UPLOAD-METRIC

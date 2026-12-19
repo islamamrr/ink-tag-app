@@ -1,4 +1,4 @@
-# Ink Tag BLE protocol (v1, firmware 0.6)
+# Ink Tag BLE protocol (v1, firmware 0.7)
 
 This is the contract between the badge firmware and the phone app. The firmware side lives in `main/protocol.h`; `tools/inktag.py` is a working client.
 
@@ -27,7 +27,7 @@ Request the largest MTU the phone allows (the badge accepts up to 517). All mult
 
 | Opcode | Name | Arguments | Result |
 |---|---|---|---|
-| `0x01` | BEGIN | u8 format, u32 length, then from firmware 0.6 optionally u8 slot and u8 flags | the slot is erased (≈1–3 s), then READY. Without a slot the picture replaces the current one (slot 0 on a new badge). Flags bit 0: draw it when it arrives; without flags it is always drawn |
+| `0x01` | BEGIN | u8 format, u32 length, then from firmware 0.6 optionally u8 slot and u8 flags | the slot is erased (≈1–3 s), then READY. Without a slot the picture replaces the current one (slot 0 on a new badge); from 0.7 slot `FF` means the same. Flags bit 0: draw it when it arrives; without flags it is always drawn. Flags bit 1 (0.7+): the data is compressed, see [Compressed uploads](#compressed-uploads-firmware-07). The length is always the frame's own, 209,088 |
 | `0x02` | END | u32 CRC-32 of the whole image (zlib/IEEE) | RECEIVED, then DISPLAYED when the refresh finishes |
 | `0x03` | SHOW | – , or u8 slot (firmware 0.6+) | draws that slot (default: the current one) and makes it current, then DISPLAYED |
 | `0x04` | CLEAR | u8 color (pixel value) | fills the panel, then DISPLAYED (stored image kept) |
@@ -52,7 +52,7 @@ Every notification starts with `[event][status]`.
 | `0x81` | READY | – |
 | `0x82` | RECEIVED | – |
 | `0x83` | DISPLAYED | i8 panel temperature in °C |
-| `0x84` | INFO | u8 protocol, u8 fw major, u8 minor, u8 patch, u16 width, u16 height, u8 native format, u8 has image, i8 temperature (−128 = unknown), u32 max upload length, then from firmware 0.2: i8 temperature override (−128 = off), then from firmware 0.3: 3 bytes panel id read at boot (all `FF` or all `00` = the panel didn't answer; show a wiring warning), then from firmware 0.4: u8 lock flags (bit 0 locked, bit 1 this connection may change the badge), then from firmware 0.6: u8 slot count, u8 used slots (bit n = slot n), u8 current slot (`FF` = none), u8 update flags (bit 0 running from the second app slot, bit 1 an update failed and the badge went back), u32 largest firmware image accepted, then from firmware 0.6.1: u8 chip id, the same number as byte 12 of a firmware image (5 = ESP32-C3, 13 = ESP32-C6; a 0.6.0 badge is an ESP32-C3). "has image" means the current slot holds a picture |
+| `0x84` | INFO | u8 protocol, u8 fw major, u8 minor, u8 patch, u16 width, u16 height, u8 native format, u8 has image, i8 temperature (−128 = unknown), u32 max upload length, then from firmware 0.2: i8 temperature override (−128 = off), then from firmware 0.3: 3 bytes panel id read at boot (all `FF` or all `00` = the panel didn't answer; show a wiring warning), then from firmware 0.4: u8 lock flags (bit 0 locked, bit 1 this connection may change the badge), then from firmware 0.6: u8 slot count, u8 used slots (bit n = slot n), u8 current slot (`FF` = none), u8 update flags (bit 0 running from the second app slot, bit 1 an update failed and the badge went back), u32 largest firmware image accepted, then from firmware 0.6.1: u8 chip id, the same number as byte 12 of a firmware image (5 = ESP32-C3, 13 = ESP32-C6; a 0.6.0 badge is an ESP32-C3), then from firmware 0.7: u8 features (bit 0: takes compressed uploads). "has image" means the current slot holds a picture |
 | `0x85` | CHALLENGE | 16-byte nonce (firmware 0.4+) |
 | `0x86` | WINDOW | i8 panel temperature, u8 code1, u8 code2 (as used), u32 pass 1 ms, u32 pass 2 ms (0 = skipped) (firmware 0.5+) |
 | `0x87` | UPDATED | – the badge restarts into the new firmware about 0.5 s later (firmware 0.6+) |
@@ -70,7 +70,21 @@ The protocol number in INFO stays 1: everything added since is optional, so apps
 3. Write the image to Data in chunks of MTU − 3 bytes, in order. Write without response is fine; asking for a response every 32 chunks or so keeps the phone's queue from running far ahead.
 4. Write END with the CRC-32. Expect RECEIVED, then DISPLAYED. A six-color refresh takes a long time (tens of seconds, longer in the cold), so give it up to two minutes.
 
+On firmware 0.7+ send the image compressed instead (next section): the same steps, about a quarter of the bytes for a photo.
+
 Disconnecting mid-upload cancels it; the picture that was in that slot is lost once BEGIN has been accepted. Commands sent during a refresh wait until it finishes.
+
+## Compressed uploads (firmware 0.7+)
+
+A dithered frame uses only six of the sixteen pixel values and repeats a lot, so plain deflate shrinks a photo about 4x (209 KB to roughly 47 KB) and a template or text picture far more. Fewer bytes over the air is a shorter upload.
+
+- **Check first:** INFO is 32 bytes or longer and its last byte (features) has bit 0 set. Older firmware would store the compressed bytes as if they were the picture and fail the CRC, so never send it compressed without that bit.
+- **BEGIN** with flags bit 1 set (`02`, plus `01` to draw it): `01 01 C0 30 03 00 FF 03` sends to the current slot and draws it. The length stays 209,088, the size of the frame once decoded.
+- **Data:** the frame as one raw deflate stream (RFC 1951: no zlib or gzip header, no checksum trailer), in chunks as before. Any compression level and window size works; the badge decodes with a 32 KB window. zlib: `compressobj(level, DEFLATED, -15)`; JavaScript: `fflate.deflateSync`.
+- **END** carries the CRC-32 of the *decoded* frame, as for an uncompressed upload, and the badge checks it the same way, over what landed in flash.
+- **Errors at END:** `CRC mismatch` (5) when the stream doesn't decode (bytes were mangled or lost in the middle) or decodes to the wrong picture; `bad length` (2) when it stops short. Retry the same way as an uncompressed upload.
+
+The badge decodes as the data arrives, straight into the slot, so it never holds the whole picture in RAM. Pictures are stored uncompressed, so slots, SHOW and SLOT's CRC-32 are the same either way.
 
 ## Picture slots (firmware 0.6+)
 

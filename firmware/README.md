@@ -2,7 +2,7 @@
 
 ESP-IDF firmware for the Ink Tag badge: an ESP32 receives pictures from a phone over Bluetooth LE, keeps up to seven of them in flash, and draws them on the Topwin TWE0368NW58 3.68" six-color e-paper panel (528 × 792). The controller is a UC8279E according to the vendor's file name; the datasheet doesn't name it and has no command table, so the driver follows the vendor's reference code.
 
-Built with **ESP-IDF v5.4.1** for the **ESP32-C6** (the B2 product board) and the **ESP32-C3** (SuperMini dev boards); both compile without warnings. 0.6 hasn't run on a badge yet. Firmware 0.4 adds the lock (`main/lock.c`), 0.5 an experimental window test (below), and 0.6 the launch foundation: wireless updates with rollback, seven picture slots, and the B2 board's pins.
+Built with **ESP-IDF v5.4.1** for the **ESP32-C6** (the B2 product board) and the **ESP32-C3** (SuperMini dev boards); both compile without warnings. 0.6 and 0.7 haven't run on a badge yet. Firmware 0.4 adds the lock (`main/lock.c`), 0.5 an experimental window test (below), 0.6 the launch foundation: wireless updates with rollback, seven picture slots, and the B2 board's pins, and 0.7 compressed uploads (about 4x fewer bytes over the air for a photo).
 
 **Moving a badge from 0.5 or older to 0.6 needs one flash over USB**, because the flash layout changed (below). After that, updates go over Bluetooth. The stored picture and the owner key are lost in the move: the merged image covers the NVS area with blank bytes, so the badge draws its colour bands once and has to be added in the app again. Updates after that go over Bluetooth and keep both.
 
@@ -16,11 +16,13 @@ Built with **ESP-IDF v5.4.1** for the **ESP32-C6** (the B2 product board) and th
 | `main/ble_service.c` | BLE peripheral (NimBLE) with the Ink Tag GATT service |
 | `main/main.c` | Ties it together: upload state machine, commands, refresh, the button |
 | `main/lock.c` | Lock to the owner's phone: key in NVS, challenge and HMAC check |
+| `main/inflate_stream.c` | Decodes compressed uploads into flash as they arrive (the chip's ROM inflater) |
+| `test/run_inflate_test.sh` | Runs the decoder on a PC against zlib's output, including broken streams |
 | `main/protocol.h` | BLE protocol constants, shared with the app spec |
 | `docs/PROTOCOL.md` | Protocol description for the phone app |
 | `tools/inktag.py` | PC test tool: converts pictures and sends them over BLE |
-| `prebuilt/inktag-esp32c3.bin` | Ready-to-flash image for the C3 SuperMini (flash at 0x0 over USB), firmware 0.6.1 with the default pins |
-| `prebuilt/inktag-esp32c6.bin` | Ready-to-flash image for the B2 board (ESP32-C6, flash at 0x0 over USB), firmware 0.6.1 |
+| `prebuilt/inktag-esp32c3.bin` | Ready-to-flash image for the C3 SuperMini (flash at 0x0 over USB), firmware 0.7.0 with the default pins |
+| `prebuilt/inktag-esp32c6.bin` | Ready-to-flash image for the B2 board (ESP32-C6, flash at 0x0 over USB), firmware 0.7.0 |
 | `prebuilt/inktag-esp32c*-update.bin` | The same firmware as an app image, for a wireless update (`tools/inktag.py update`) |
 | `docs/GETTING_STARTED.md` | Step-by-step from parts to first picture |
 
@@ -66,7 +68,7 @@ To keep both chips' builds side by side: `idf.py -B build-c6 -DSDKCONFIG=build-c
 | ota_0, ota_1 | 0x20000, 0x150000 | 1.19 MB each | Two app slots. The app is about 0.6 MB, so there is room to grow |
 | pictures | 0x280000 | 1.5 MB | Seven slots of 208 KB, one 209,088-byte frame each |
 
-The layout can never change by wireless update, so it is sized for the launch: two app slots and seven pictures. Compressed pictures (planned) would fit more into the same space.
+The layout can never change by wireless update, so it is sized for the launch: two app slots and seven pictures. Pictures are stored uncompressed even when they arrive compressed; storing them compressed (not done) would fit more into the same space.
 
 A wireless update writes the new app into the slot that isn't running while the badge keeps working, checks its length and CRC-32, then lets ESP-IDF check the image itself (built for this chip, header and SHA-256 intact) and that it is Ink Tag firmware. Only then does the badge switch to it and restart. The new firmware starts "on trial": once Bluetooth is up it marks itself good. If it crashes or resets before that, the bootloader goes back to the previous firmware, and INFO reports the rollback. A dropped connection mid-update leaves the running firmware untouched. On a locked badge only the owner's phone can update it.
 
@@ -131,13 +133,17 @@ python tools/inktag.py window 304 200 184 128 white --code1 skip --code2 90
 
 What to look for: whether only the box flashes (the rest of the picture stays still), whether the box lands where expected or mirrored, and the pass times. Normal passes take seconds; a pass well under 2–3 seconds with a clean black/white change would mean a fast waveform exists at that code. Try a handful of codes (for example 50, 60, 90, 110, 127), not a sweep, and redraw the whole picture with `show` afterwards to clear any ghosting. Nothing here writes to the panel's memory, so a bad code can only leave a messy picture.
 
+## Compressed uploads (0.7)
+
+The app sends pictures as a deflate stream when the badge's INFO says it can take one, and the badge decodes it on the way into flash: a dithered photo goes over the air as about 47 KB instead of 209 KB, a template or text picture as a few KB. The decoder (tinfl) is in the chip's ROM, so it costs no flash; it borrows about 43 KB of heap for the length of an upload. Uncompressed uploads work exactly as before, so older apps and `tools/inktag.py send --raw` still work. Details: [docs/PROTOCOL.md](docs/PROTOCOL.md#compressed-uploads-firmware-07). `test/run_inflate_test.sh` checks the decoder on a PC.
+
 ## Not done yet
 
 - Battery power: the radio advertises all the time and the chip never sleeps. Waking on a button and advertising for a while is the usual pattern.
-- Compression for faster uploads (209 KB takes several seconds over BLE). In review as firmware 0.7.
 - Signed updates (secure boot with a signing key), before badges are sold. See *Flash layout and wireless updates* above.
+- Firmware updates aren't compressed yet; pictures are.
 
-Done since this list was first written: the owner lock (0.4) and wireless updates with rollback (0.6).
+Done since this list was first written: the owner lock (0.4), wireless updates with rollback (0.6) and compressed uploads (0.7).
 
 ## Lock (0.4)
 
