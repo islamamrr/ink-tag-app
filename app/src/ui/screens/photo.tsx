@@ -1,8 +1,8 @@
 // The photo editor, flooded in the photo's main ink: the badge's screen is
-// the crop. Pinch and drag the plain photo (fast, no inks); when the fingers
-// lift, it's dithered once. Hold to see the original, double-tap to reset.
-// Then a dock for Text, Sticker, Frame and Look (styles, sliders, and the
-// Original / On badge compare).
+// the crop. It opens on the original photo, which pinches and drags freely
+// (no inks, nothing to wait for); "On badge" shows the dithered result, made
+// when asked for and kept for each technique. Double-tap resets. Then a dock
+// for Text, Sticker, Frame and Look (the technique chips sit under the picture).
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, Image as SkiaImage, type SkImage } from '@shopify/react-native-skia';
@@ -30,9 +30,9 @@ import {
 } from '../../core';
 import { pickPhotos } from '../../services/inkTag';
 import { photoImage } from '../../services/render';
-import { Btn, Chip, ChipStrip, Col, Field, IconBtn, InkSwatches, Label, Meta, Note, Problem, Row, Screen, T, useText } from '../kit';
+import { Btn, Chip, ChipStrip, Col, Field, IconBtn, InkSwatches, Label, Meta, Note, Placeholder, Problem, Row, Screen, T, useText } from '../kit';
 import { useNav } from '../nav';
-import { BadgeFrame, DesignPreview, DEVICE_BEZEL, InkingTag, useFloodOnce, usePrepared } from '../pictures';
+import { BadgeFrame, DesignPreview, DEVICE_BEZEL, useFloodOnce, usePrepared } from '../pictures';
 import { Icon } from '../print';
 import { useServices } from '../services';
 import { INK, inkLine } from '../theme';
@@ -40,10 +40,8 @@ import { INK, inkLine } from '../theme';
 type Dock = 'photo' | 'text' | 'sticker' | 'frame' | 'look';
 const INKS: ColorName[] = ['black', 'white', 'red', 'yellow', 'blue', 'green'];
 const FRAMES: (FrameStyle | 'none')[] = ['none', 'line', 'double', 'rounded', 'corners', 'dashed'];
-/** How long the photo must stay still after a pinch or drag before it is dithered. */
-export const CROP_SETTLE_MS = 1000;
-/** Other edits (style, sliders, caption) are inked after a short pause. */
-const EDIT_SETTLE_MS = 250;
+/** A short pause before inking, so quick taps through techniques don't each start one. */
+const EDIT_SETTLE_MS = 200;
 const clamp = (v: number, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 
 interface EditState {
@@ -89,15 +87,14 @@ export function PhotoScreen({ photo: initialPhoto, scene, style: s0, fromShare }
   const [style, setStyle] = useState<PictureStyle>(s0 ?? state.prefs().defaultStyle);
   const [adj, setAdj] = useState<Adjustments>(NO_ADJUSTMENTS);
   const [dock, setDock] = useState<Dock>('photo');
-  const [compare, setCompare] = useState(false);
-  const [holding, setHolding] = useState(false);
+  // The original photo is for framing; the badge version is made only when it's asked for.
+  const [mode, setMode] = useState<'original' | 'badge'>('original');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // After a pinch or drag, the plain photo stays up until its dither is ready; any other edit ends that.
-  const [cropPending, setCropPending] = useState(false);
-  const set = (p: Partial<EditState>, fromCrop = false) => {
-    setE((x) => ({ ...x, ...p }));
-    setCropPending(fromCrop);
+  const set = (p: Partial<EditState>) => setE((x) => ({ ...x, ...p }));
+  const pickStyle = (s: PictureStyle) => {
+    setStyle(s);
+    setMode('badge');
   };
 
   const choose = async () => {
@@ -135,10 +132,9 @@ export function PhotoScreen({ photo: initialPhoto, scene, style: s0, fromShare }
     return { scene: sc, style, kind: 'photo', title: e.caption.trim() || 'Photo' };
   }, [e, style, adj, orientation]);
 
-  // A pinch or drag is inked only once the photo has been still for a second; meanwhile the plain photo moves live.
-  const { prepared, last } = usePrepared(app, design, cropPending ? CROP_SETTLE_MS : EDIT_SETTLE_MS);
+  // Inked only while "On badge" is showing; finished pictures are kept per technique and setting.
+  const { prepared, last } = usePrepared(app, design, EDIT_SETTLE_MS, mode === 'badge');
   const ink = useFloodOnce(e.photo, prepared);
-  const show = holding || (dock === 'look' && compare) ? 'photo' : 'badge';
   const previewW = orientation === 'portrait' ? Math.min(280, screenW * 0.7) : screenW - 50;
 
   const photoImg = usePhotoImage(e.photo);
@@ -164,12 +160,16 @@ export function PhotoScreen({ photo: initialPhoto, scene, style: s0, fromShare }
             fit={e.fit}
             zoom={e.zoom}
             crop={e.crop}
-            inking={cropPending && !prepared}
-            working={!prepared && !!last}
-            onCommit={(zoom, crop) => set({ zoom, crop }, true)}
-            onHold={setHolding}
+            original={mode === 'original'}
+            onCommit={(zoom, crop) => set({ zoom, crop })}
           >
-            <DesignPreview prepared={prepared ?? last} width={previewW} orientation={orientation} show={show} working={!prepared && !!last && show === 'badge'} tilt={-1.5} shadow={INK.black} device />
+            {mode === 'badge' ? (
+              <DesignPreview prepared={prepared ?? last} width={previewW} orientation={orientation} show="badge" working={!prepared} tilt={-1.5} shadow={INK.black} device />
+            ) : (
+              <BadgeFrame width={previewW} orientation={orientation} tilt={-1.5} shadow={INK.black} device>
+                <Placeholder style={{ flex: 1 }} label="Opening…" />
+              </BadgeFrame>
+            )}
           </PhotoCrop>
         ) : (
           <Pressable onPress={choose} disabled={busy} accessibilityRole="button" accessibilityLabel="Choose a photo">
@@ -181,9 +181,24 @@ export function PhotoScreen({ photo: initialPhoto, scene, style: s0, fromShare }
           </Pressable>
         )}
         {design && (
-          <View style={{ backgroundColor: 'rgba(24,24,27,0.25)', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 6 }}>
-            <Label>{show === 'photo' ? 'The original, before the six inks' : 'Pinch and drag · hold for the original'}</Label>
-          </View>
+          <>
+            <Row gap={8}>
+              <Chip label="Original" on={mode === 'original'} onPress={() => setMode('original')} />
+              <Chip label="On badge" on={mode === 'badge'} onPress={() => setMode('badge')} />
+            </Row>
+            <View style={{ backgroundColor: 'rgba(24,24,27,0.25)', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 6 }}>
+              <Label>{mode === 'original' ? 'Pinch and drag to frame it · double-tap resets' : prepared ? 'How the badge will show it' : 'Inking…'}</Label>
+            </View>
+            {dock === 'look' && (
+              <View style={{ alignSelf: 'stretch' }}>
+                <ChipStrip>
+                  {[...STYLE_NAMES, ...TEST_STYLE_NAMES].map((n) => (
+                    <Chip key={n} label={STYLES[n].label} on={style === n} onPress={() => pickStyle(n)} />
+                  ))}
+                </ChipStrip>
+              </View>
+            )}
+          </>
         )}
       </View>
 
@@ -238,52 +253,19 @@ export function PhotoScreen({ photo: initialPhoto, scene, style: s0, fromShare }
           <InkChips value={e.ink} onChange={(ink) => set({ ink })} />
         </Col>
       )}
-      {dock === 'look' && <Look style={style} setStyle={setStyle} adj={adj} setAdj={setAdj} compare={compare} setCompare={setCompare} />}
+      {dock === 'look' && <Look style={style} adj={adj} setAdj={(a) => { setAdj(a); setMode('badge'); }} />}
       </>
       )}
     </Screen>
   );
 }
 
-function Look({
-  style,
-  setStyle,
-  adj,
-  setAdj,
-  compare,
-  setCompare,
-}: {
-  style: PictureStyle;
-  setStyle: (s: PictureStyle) => void;
-  adj: Adjustments;
-  setAdj: (a: Adjustments) => void;
-  compare: boolean;
-  setCompare: (c: boolean) => void;
-}) {
+function Look({ style, adj, setAdj }: { style: PictureStyle; adj: Adjustments; setAdj: (a: Adjustments) => void }) {
   return (
     <Col gap={14}>
-      <Col gap={8}>
-        <Label>Dots</Label>
-        <Row gap={8} wrap>
-          {STYLE_NAMES.map((n) => (
-            <Chip key={n} label={STYLES[n].label} on={style === n} onPress={() => setStyle(n)} />
-          ))}
-        </Row>
-        <T muted size={17}>
-          {styleSpec(style).description}
-        </T>
-      </Col>
-      <Col gap={8}>
-        <Label>Techniques to test</Label>
-        <T muted size={17}>
-          Every dithering technique tried so far. Pick one, look at the badge, and tell me which to keep.
-        </T>
-        <Row gap={8} wrap>
-          {TEST_STYLE_NAMES.map((n) => (
-            <Chip key={n} label={STYLES[n].label} on={style === n} onPress={() => setStyle(n)} />
-          ))}
-        </Row>
-      </Col>
+      <T muted size={17}>
+        {styleSpec(style).description}
+      </T>
       {(['colour', 'brightness', 'contrast'] as const).map((k) => (
         <Stepper
           key={k}
@@ -293,13 +275,6 @@ function Look({
           onPlus={() => setAdj({ ...adj, [k]: Math.min(50, adj[k] + 10) })}
         />
       ))}
-      <Col gap={8}>
-        <Label>Show</Label>
-        <Row gap={8}>
-          <Chip label="On badge" on={!compare} onPress={() => setCompare(false)} />
-          <Chip label="Original" on={compare} onPress={() => setCompare(true)} />
-        </Row>
-      </Col>
     </Col>
   );
 }
@@ -376,10 +351,8 @@ function PhotoCrop({
   fit,
   zoom,
   crop,
-  inking,
-  working,
+  original,
   onCommit,
-  onHold,
   children,
 }: {
   image: SkImage | null;
@@ -388,21 +361,19 @@ function PhotoCrop({
   fit: FitMode;
   zoom: number;
   crop: { x: number; y: number };
-  inking: boolean;
-  /** Unused in the plain-photo view; the dithered preview shows its own tag. */
-  working?: boolean;
+  /** Show the plain photo, which pinches and drags; otherwise `children`. */
+  original: boolean;
   onCommit: (zoom: number, crop: { x: number; y: number }) => void;
-  onHold: (h: boolean) => void;
   children: React.ReactNode;
 }) {
   const aspect = orientation === 'portrait' ? 2 / 3 : 3 / 2;
   const [live, setLive] = useState<{ zoom: number; crop: { x: number; y: number } } | null>(null);
   const box = useRef<React.ComponentRef<typeof View>>(null);
   // Everything the handlers need, read only inside them.
-  const g = useRef({ image, zoom, crop, aspect, fit, onCommit, viewW: 1, viewH: 1, pageX: 0, pageY: 0, start: null as null | { zoom: number; win: { x: number; y: number; w: number; h: number }; mid: { x: number; y: number }; dist: number; touches: number }, cur: null as null | { zoom: number; crop: { x: number; y: number } }, lastTap: 0 });
+  const g = useRef({ image, zoom, crop, aspect, fit, onCommit, viewW: 1, viewH: 1, pageX: 0, pageY: 0, start: null as null | { zoom: number; win: { x: number; y: number; w: number; h: number }; mid: { x: number; y: number }; dist: number; touches: number }, cur: null as null | { zoom: number; crop: { x: number; y: number } }, lastTap: 0, original });
   useEffect(() => {
-    Object.assign(g.current, { image, zoom, crop, aspect, fit, onCommit });
-  }, [image, zoom, crop, aspect, fit, onCommit]);
+    Object.assign(g.current, { image, zoom, crop, aspect, fit, onCommit, original });
+  }, [image, zoom, crop, aspect, fit, onCommit, original]);
 
   // The handlers read g only while a finger is down, never during render.
   // eslint-disable-next-line react-hooks/refs
@@ -422,10 +393,9 @@ function PhotoCrop({
       s.start = { zoom: cur.zoom, win: windowFor(s.image.width(), s.image.height(), s.aspect, cur.zoom, cur.crop), mid, dist, touches: t.length };
     };
     return PanResponder.create({
-      onMoveShouldSetPanResponder: (ev, gs) => g.current.fit === 'cover' && !!g.current.image && (ev.nativeEvent.touches.length > 1 || Math.abs(gs.dx) + Math.abs(gs.dy) > 4),
+      onMoveShouldSetPanResponder: (ev, gs) => g.current.original && g.current.fit === 'cover' && !!g.current.image && (ev.nativeEvent.touches.length > 1 || Math.abs(gs.dx) + Math.abs(gs.dy) > 4),
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (ev) => {
-        onHold(false);
         box.current?.measure((_x: number, _y: number, w: number, h: number, px: number, py: number) => Object.assign(g.current, { viewW: w || 1, viewH: h || 1, pageX: px, pageY: py }));
         g.current.cur = null;
         begin(ev);
@@ -466,7 +436,7 @@ function PhotoCrop({
   });
 
   // Live view: the window of the photo drawn to fill the badge's screen.
-  const showLive = !!image && (live || inking);
+  const showLive = !!image && original;
   let draw: { x: number; y: number; w: number; h: number } | null = null;
   const screenW = width - 2 * Math.max(3, Math.round(width * DEVICE_BEZEL));
   const screenH = screenW / aspect;
@@ -491,10 +461,7 @@ function PhotoCrop({
           if (now - g.current.lastTap < 300) reset();
           g.current.lastTap = now;
         }}
-        onLongPress={() => !live && onHold(true)}
-        onPressOut={() => onHold(false)}
-        delayLongPress={260}
-        accessibilityLabel="Your photo as the badge will show it. Pinch to zoom, drag to move, double-tap to reset, hold to see the original."
+        accessibilityLabel="Your photo as the badge will show it. Pinch to zoom, drag to move, double-tap to reset."
         accessibilityActions={[{ name: 'zoomIn', label: 'Zoom in' }, { name: 'zoomOut', label: 'Zoom out' }, { name: 'reset', label: 'Reset' }]}
         onAccessibilityAction={(ev) => {
           if (ev.nativeEvent.actionName === 'zoomIn') onCommit(Math.min(MAX_ZOOM, zoom + 0.5), crop);
@@ -508,7 +475,6 @@ function PhotoCrop({
               <Canvas style={{ width: screenW, height: screenH }}>
                 <SkiaImage image={image} x={draw.x} y={draw.y} width={draw.w} height={draw.h} fit="fill" />
               </Canvas>
-              {inking && !live && <InkingTag />}
             </BadgeFrame>
           ) : (
             children

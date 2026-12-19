@@ -129,26 +129,36 @@ function SkiaFill({ image }: { image: SkImage }) {
  * small steps that give the screen back in between, and is stopped if the design
  * changes again before it finishes, so editing never waits on an old picture.
  */
-export function usePrepared(app: InkTag, design: Design | null, delay = 300) {
-  const [state, setState] = useState<{ design: Design; prepared: Prepared } | null>(null);
+export function usePrepared(app: InkTag, design: Design | null, delay = 300, enabled = true) {
+  // Finished pictures are kept per design (technique, adjustments, crop…), so going back to one shows it at once.
+  const [cache] = useState(() => new Map<string, Prepared>());
+  const [last, setLast] = useState<Prepared | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const key = useMemo(() => (design ? JSON.stringify(design) : null), [design]);
   useEffect(() => {
-    if (!design) return;
+    if (!design || !key || !enabled || cache.has(key)) return;
     const ctl = new AbortController();
     const t = setTimeout(() => {
       app
         .prepare(design, { signal: ctl.signal, smooth: true })
-        .then((prepared) => !ctl.signal.aborted && (setState({ design, prepared }), setError(null)))
+        .then((prepared) => {
+          if (ctl.signal.aborted) return;
+          cache.set(key, prepared);
+          // Keep the 16 most recent: each holds a full-size picture.
+          while (cache.size > 16) cache.delete(cache.keys().next().value as string);
+          setLast(prepared);
+          setError(null);
+        })
         .catch((e) => !ctl.signal.aborted && setError(e));
     }, delay);
     return () => {
       ctl.abort();
       clearTimeout(t);
     };
-  }, [app, design, delay]);
-  const prepared = state && state.design === design ? state.prepared : null;
+  }, [app, design, key, delay, enabled, cache]);
+  const prepared = key ? (cache.get(key) ?? null) : null;
   // While redrawing, keep the last picture rather than flashing a placeholder.
-  return { prepared, last: state?.prepared ?? null, error };
+  return { prepared, last: prepared ?? last, error };
 }
 
 /** A design's preview: "badge" is the six-colour result, "photo" the picture before. */
