@@ -7,6 +7,13 @@ import {
   QUAD_HEIGHT,
   QUAD_WIDTH,
   convertFitted,
+  convertFittedAsync,
+  ditherSteps,
+  runSteps,
+  styleSpec,
+  STYLE_NAMES,
+  STYLES,
+  TEST_STYLE_NAMES,
   crc32,
   dither,
   fitImage,
@@ -21,6 +28,9 @@ import {
   SCREEN_PALETTE,
 } from '../src/core';
 import { golden, goldenMeta, rgbToRgba } from './helpers';
+
+// Full-frame conversions are slow on shared CI runners.
+jest.setTimeout(60_000);
 
 const W = PORTRAIT_WIDTH;
 const H = PORTRAIT_HEIGHT;
@@ -251,4 +261,88 @@ test('the app shows pictures in the screen inks, and the frame is unchanged by t
   for (let i = 0; i < r.display.data.length; i += 4 * 97) expect(screen.has(`${r.display.data[i]},${r.display.data[i + 1]},${r.display.data[i + 2]}`)).toBe(true);
   // Same codes as the measured palette, so the decoded picture means the same thing.
   expect(SCREEN_PALETTE.map((p) => [p.name, p.code])).toEqual(PALETTE.map((p) => [p.name, p.code]));
+});
+
+describe('dithering in small steps (keeps the screen smooth while inking)', () => {
+  test.each([
+    ['floyd-steinberg', {}],
+    ['jarvis, Oklab error', { method: 'jarvis', errorSpace: 'oklab' }],
+    ['none', { method: 'none' }],
+  ] as const)('%s gives exactly the same dots as the one-shot version', async (_name, dither) => {
+    const opts = { look: 'boost', dither } as const;
+    const a = convertFitted(photoFull(), opts);
+    const b = await convertFittedAsync(photoFull(), opts, { pause: async () => {} });
+    expect(b.crc32).toBe(a.crc32);
+  });
+
+  test('it gives the screen back many times while it works', async () => {
+    let pauses = 0;
+    await convertFittedAsync(photoFull(), { look: 'boost' }, { pause: async () => void pauses++ });
+    expect(pauses).toBeGreaterThan(H / 16); // at least once per chunk of rows
+  });
+
+  test('a stopped job stops, instead of finishing an old picture', async () => {
+    const ctl = new AbortController();
+    let pauses = 0;
+    const job = convertFittedAsync(photoFull(), {}, {
+      signal: ctl.signal,
+      pause: async () => {
+        if (++pauses === 5) ctl.abort();
+      },
+    });
+    await expect(job).rejects.toMatchObject({ name: 'AbortError' });
+    expect(pauses).toBe(5);
+  });
+
+  test('steps pause every 16 rows', () => {
+    const gen = ditherSteps(photoFull());
+    let steps = 0;
+    while (!gen.next().done) steps++;
+    expect(steps).toBe(Math.floor(H / 16));
+    expect(runSteps(ditherSteps(photoFull())).length).toBe(W * H);
+  });
+});
+
+describe('dither tuning options', () => {
+  const small = () => {
+    const img = { width: 64, height: 64, data: new Uint8Array(64 * 64 * 4) };
+    for (let i = 0; i < 64 * 64; i++) img.data.set([180, 120 + (i % 64), 60, 255], i * 4);
+    return img;
+  };
+  test('chromaWeight 1 and errorScale 1 change nothing', () => {
+    const a = dither(small());
+    const b = dither(small(), { chromaWeight: 1, errorScale: 1 });
+    expect(Buffer.from(b).equals(Buffer.from(a))).toBe(true);
+  });
+  test('chromaWeight and errorScale do change the dots', () => {
+    const a = dither(small());
+    expect(Buffer.from(dither(small(), { chromaWeight: 2 })).equals(Buffer.from(a))).toBe(false);
+    expect(Buffer.from(dither(small(), { errorScale: 0.85 })).equals(Buffer.from(a))).toBe(false);
+  });
+});
+
+describe('picture styles', () => {
+  test('the everyday three stay in Settings; the rest are listed for testing', () => {
+    expect(STYLE_NAMES).toEqual(['smooth', 'poster', 'sketch']);
+    expect(TEST_STYLE_NAMES.length).toBe(13);
+    for (const n of [...STYLE_NAMES, ...TEST_STYLE_NAMES]) {
+      expect(STYLES[n].label.length).toBeGreaterThan(0);
+      expect(STYLES[n].description.length).toBeGreaterThan(10);
+    }
+  });
+  test('an unknown (removed) style falls back to Smooth, so old pictures still open', () => {
+    expect(styleSpec('retired-style')).toBe(STYLES.smooth);
+  });
+  test('the old three keep the old frame', () => {
+    expect(convertFitted(photoFull(), { dither: STYLES.smooth.dither, look: STYLES.smooth.look }).crc32).toBe(convertFitted(photoFull(), { dither: STYLES.smooth.dither }).crc32);
+  });
+  test.each(['boost', 'strong', 'fit', 'fit-curve', 'punch', 'jarvis', 'stucki', 'sierra', 'burkes', 'smooth-oklab', 'jarvis-oklab', 'less-white', 'bright-inks'] as const)(
+    '%s makes a full frame that differs from Smooth',
+    async (name) => {
+      const spec = STYLES[name];
+      const c = await convertFittedAsync(photoFull(), { look: spec.look, sharpen: spec.sharpen, dither: spec.dither }, { pause: async () => {} });
+      expect(c.frame.length).toBe(FRAME_BYTES);
+      expect(c.crc32).not.toBe(convertFitted(photoFull(), { dither: STYLES.smooth.dither }).crc32);
+    },
+  );
 });

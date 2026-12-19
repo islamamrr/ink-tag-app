@@ -11,7 +11,7 @@
 // All of them work in Oklab so lightness and colour move independently.
 
 import { PALETTE, oklabToRgb, rgbToOklab } from './palette';
-import type { DitherOptions } from './dither';
+import { DITHER_STEP_ROWS, runSteps, type DitherOptions } from './dither';
 import { createRgba, type RgbaImage } from './rgba';
 
 export type Look = 'today' | 'boost' | 'strong' | 'fit' | 'fit-curve';
@@ -51,23 +51,31 @@ const L_WHITE = lightness(PALETTE[1].rgb);
 
 /** Returns a new picture with the look applied; 'today' returns the input. */
 export function applyLook(img: RgbaImage, look: Look): RgbaImage {
+  return runSteps(applyLookSteps(img, look));
+}
+
+/** applyLook as a generator that pauses every few rows (see ditherSteps). */
+export function* applyLookSteps(img: RgbaImage, look: Look): Generator<void, RgbaImage, void> {
   const r = RECIPES[look];
   if (look === 'today') return img;
-  const out = createRgba(img.width, img.height);
+  const { width: w, height: h, data } = img;
+  const out = createRgba(w, h);
   const lab = [0, 0, 0];
   const px = [0, 0, 0];
-  const { data } = img;
-  for (let i = 0; i < img.width * img.height; i++) {
-    rgbToOklab(data[i * 4], data[i * 4 + 1], data[i * 4 + 2], lab);
-    let L = 0.5 + (lab[0] - 0.5) * r.contrast;
-    L = L <= 0 ? 0 : L >= 1 ? 1 : L;
-    if (r.curve) L += r.curve * (L - 0.5) * (1 - Math.abs(2 * L - 1));
-    if (r.fitRange) L = L_BLACK + (L_WHITE - L_BLACK) * L;
-    oklabToRgb(L, lab[1] * r.saturation, lab[2] * r.saturation, px);
-    out.data[i * 4] = px[0];
-    out.data[i * 4 + 1] = px[1];
-    out.data[i * 4 + 2] = px[2];
-    out.data[i * 4 + 3] = 255;
+  for (let y = 0; y < h; y++) {
+    for (let i = y * w; i < (y + 1) * w; i++) {
+      rgbToOklab(data[i * 4], data[i * 4 + 1], data[i * 4 + 2], lab);
+      let L = 0.5 + (lab[0] - 0.5) * r.contrast;
+      L = L <= 0 ? 0 : L >= 1 ? 1 : L;
+      if (r.curve) L += r.curve * (L - 0.5) * (1 - Math.abs(2 * L - 1));
+      if (r.fitRange) L = L_BLACK + (L_WHITE - L_BLACK) * L;
+      oklabToRgb(L, lab[1] * r.saturation, lab[2] * r.saturation, px);
+      out.data[i * 4] = px[0];
+      out.data[i * 4 + 1] = px[1];
+      out.data[i * 4 + 2] = px[2];
+      out.data[i * 4 + 3] = 255;
+    }
+    if (y % DITHER_STEP_ROWS === DITHER_STEP_ROWS - 1) yield;
   }
   return out;
 }

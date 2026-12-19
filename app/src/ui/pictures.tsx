@@ -124,21 +124,25 @@ function SkiaFill({ image }: { image: SkImage }) {
   return <FadeImage uri={uri} />;
 }
 
-/** Draws and dithers a design shortly after it changes. */
+/**
+ * Draws and dithers a design `delay` ms after it last changed. The dither runs in
+ * small steps that give the screen back in between, and is stopped if the design
+ * changes again before it finishes, so editing never waits on an old picture.
+ */
 export function usePrepared(app: InkTag, design: Design | null, delay = 300) {
   const [state, setState] = useState<{ design: Design; prepared: Prepared } | null>(null);
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
     if (!design) return;
-    let live = true;
+    const ctl = new AbortController();
     const t = setTimeout(() => {
       app
-        .prepare(design)
-        .then((prepared) => live && (setState({ design, prepared }), setError(null)))
-        .catch((e) => live && setError(e));
+        .prepare(design, { signal: ctl.signal, smooth: true })
+        .then((prepared) => !ctl.signal.aborted && (setState({ design, prepared }), setError(null)))
+        .catch((e) => !ctl.signal.aborted && setError(e));
     }, delay);
     return () => {
-      live = false;
+      ctl.abort();
       clearTimeout(t);
     };
   }, [app, design, delay]);
@@ -153,18 +157,42 @@ export function DesignPreview({
   width,
   orientation,
   show = 'badge',
+  working,
   ...look
 }: {
   prepared: Prepared | null;
   width: number;
   orientation: Orientation;
   show?: 'badge' | 'photo';
+  /** A newer picture is being inked: show a small, calm "Inking…" over the one on screen. */
+  working?: boolean;
 } & PrintLook) {
   const img = useMemo(() => (prepared ? toSkImage(show === 'badge' ? prepared.converted.display : prepared.rendered) : null), [prepared, show]);
   return (
     <BadgeFrame width={width} orientation={orientation} {...look}>
       {img ? <SkiaFill image={img} /> : <Placeholder style={{ flex: 1 }} label="Drawing…" />}
+      {working && <InkingTag />}
     </BadgeFrame>
+  );
+}
+
+/** A small "Inking…" tag in the corner of a picture; pulses gently while a new picture is being made. */
+export function InkingTag() {
+  const [pulse] = useState(() => new Animated.Value(1));
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 0.45, duration: 700, useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 1, duration: 700, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
+  return (
+    <Animated.View pointerEvents="none" accessibilityLabel="Inking" style={{ position: 'absolute', right: 6, bottom: 6, opacity: pulse, backgroundColor: INK.black, paddingHorizontal: 6, paddingVertical: 2 }}>
+      <Text style={{ fontFamily: 'SpaceMono-Bold', fontSize: 10, color: INK.paper }}>Inking…</Text>
+    </Animated.View>
   );
 }
 

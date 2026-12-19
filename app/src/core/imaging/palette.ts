@@ -21,6 +21,20 @@ export const PALETTE: readonly PaletteEntry[] = [
 ];
 
 /**
+ * A test palette halfway between the measured inks and pure colours. Dithering against
+ * it assumes the panel is brighter than measured. Used only by the "Brighter inks"
+ * technique, to find out whether our panel's real colours are closer to this.
+ */
+export const BRIGHT_PALETTE: readonly PaletteEntry[] = [
+  { name: 'black', rgb: [15, 10, 20], code: Color.black },
+  { name: 'white', rgb: [230, 235, 235], code: Color.white },
+  { name: 'yellow', rgb: [230, 215, 0], code: Color.yellow },
+  { name: 'red', rgb: [180, 20, 10], code: Color.red },
+  { name: 'blue', rgb: [20, 90, 180], code: Color.blue },
+  { name: 'green', rgb: [50, 120, 70], code: Color.green },
+];
+
+/**
  * The same six inks as the app paints them on screen: bright and clean, like
  * the badge looks in daylight, not the dull measured values above. Only for
  * showing pictures in the app. Picking colours, dithering and everything sent

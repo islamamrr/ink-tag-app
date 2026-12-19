@@ -33,3 +33,20 @@ lose once more photos are tested.
 - `quad_astronaut.png`, `quad_chelsea.png`: 528 x 792, one photo four times labelled
   A to D. Send with `python firmware/tools/inktag.py send research/dithering/quad_astronaut.png`.
 - `prototype.js`, `variants.json`: the Node prototype that made the comparison sheets.
+
+## Techniques in the app's photo editor (0.4.1)
+
+Photo editor > Look > "Techniques to test" lists every technique tried, so they can be compared on real photos and the losers removed. Boost won the first test on the tag.
+
+| Name | What it is |
+|---|---|
+| Boost | contrast 1.15, saturation 1.4 (winner so far) |
+| Strong | saturation 1.8 |
+| Fit, Fit + curve | brightness squeezed into the panel's range; with S-curve and Oklab error |
+| Punch | Strong plus sharpening (0.6) |
+| Jarvis, Stucki, Sierra, Burkes | wider error-diffusion kernels, on top of Boost |
+| Smooth / Jarvis, Oklab error | error carried in perceptual colour |
+| Less white | white penalty 0.005, chroma weight 2, 85% error |
+| Brighter inks | dither against a brighter palette (tests our panel against the reference) |
+
+Ordered and blue-noise dithering were only considered, not built. The specs live in `app/src/core/design/styles.ts`; delete an entry there (and its name in the `PictureStyle` type) to remove a technique.
