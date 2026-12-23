@@ -7,7 +7,7 @@ import { type SkImage } from '@shopify/react-native-skia';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Text, View, type ViewStyle } from 'react-native';
 
-import { type CatalogEntry, type Design, type InkTag, type Orientation, type Prepared, toBase64 } from '../core';
+import { type CatalogEntry, type Design, type InkTag, type Orientation, type Prepared, PreviewQueue, toBase64 } from '../core';
 import { templateDesign } from '../services/app';
 import { toSkImage } from '../services/render';
 import { Placeholder } from './kit';
@@ -124,41 +124,37 @@ function SkiaFill({ image }: { image: SkImage }) {
   return <FadeImage uri={uri} />;
 }
 
+const NONE: Design[] = [];
+
 /**
- * Draws and dithers a design `delay` ms after it last changed. The dither runs in
+ * Draws and dithers a design `delay` ms after it last changed, then the
+ * designs in `ahead`, in order, so they're ready when picked. The dither runs in
  * small steps that give the screen back in between, and is stopped if the design
  * changes again before it finishes, so editing never waits on an old picture.
+ * Finished pictures are kept, so going back to one shows it at once.
  */
-export function usePrepared(app: InkTag, design: Design | null, delay = 300, enabled = true) {
-  // Finished pictures are kept per design (technique, adjustments, crop…), so going back to one shows it at once.
-  const [cache] = useState(() => new Map<string, Prepared>());
-  const [last, setLast] = useState<Prepared | null>(null);
-  const [error, setError] = useState<unknown>(null);
+export function usePrepared(app: InkTag, design: Design | null, delay = 300, { enabled = true, ahead = NONE }: { enabled?: boolean; ahead?: Design[] } = {}) {
+  const [, bump] = useState(0);
+  const [error, setError] = useState<{ key: string; error: unknown } | null>(null);
+  const [queue] = useState(
+    () =>
+      new PreviewQueue((d, signal) => app.prepare(d, { signal, smooth: true }), {
+        onReady: () => bump((n) => n + 1),
+        onError: (key, error) => setError({ key, error }),
+      }),
+  );
   const key = useMemo(() => (design ? JSON.stringify(design) : null), [design]);
   useEffect(() => {
-    if (!design || !key || !enabled || cache.has(key)) return;
-    const ctl = new AbortController();
-    const t = setTimeout(() => {
-      app
-        .prepare(design, { signal: ctl.signal, smooth: true })
-        .then((prepared) => {
-          if (ctl.signal.aborted) return;
-          cache.set(key, prepared);
-          // Keep the 16 most recent: each holds a full-size picture.
-          while (cache.size > 16) cache.delete(cache.keys().next().value as string);
-          setLast(prepared);
-          setError(null);
-        })
-        .catch((e) => !ctl.signal.aborted && setError(e));
-    }, delay);
-    return () => {
-      ctl.abort();
-      clearTimeout(t);
-    };
-  }, [app, design, key, delay, enabled, cache]);
-  const prepared = key ? (cache.get(key) ?? null) : null;
-  // While redrawing, keep the last picture rather than flashing a placeholder.
-  return { prepared, last: prepared ?? last, error };
+    const wanted = enabled && design && key ? [{ key, design }] : [];
+    for (const d of ahead) wanted.push({ key: JSON.stringify(d), design: d });
+    queue.want(wanted, delay);
+  }, [queue, design, key, delay, enabled, ahead]);
+  useEffect(() => () => queue.stop(), [queue]);
+  const prepared = key ? queue.get(key) : null;
+  // While redrawing, keep the last picture shown rather than flashing a placeholder.
+  const [last, setLast] = useState<Prepared | null>(null);
+  if (prepared && prepared !== last) setLast(prepared);
+  return { prepared, last: prepared ?? last, error: error && error.key === key ? error.error : null };
 }
 
 /** A design's preview: "badge" is the six-colour result, "photo" the picture before. */
