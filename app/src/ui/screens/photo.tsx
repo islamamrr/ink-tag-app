@@ -1,8 +1,9 @@
 // The photo editor, flooded in the photo's main ink: the badge's screen is
 // the crop. It opens on the original photo, which pinches and drags freely
-// (no inks, nothing to wait for); "On badge" shows the dithered result, made
-// when asked for and kept for each technique. Double-tap resets. Then a dock
-// for Text, Sticker, Frame and Look (the technique chips sit under the picture).
+// (no inks, nothing to wait for); "On badge" shows the dithered result, kept
+// for each technique. Double-tap resets. Then a dock for Text, Sticker, Frame
+// and Look (the technique chips sit under the picture; opening it inks every
+// look ahead of time).
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, Image as SkiaImage, type SkImage } from '@shopify/react-native-skia';
@@ -40,6 +41,9 @@ import { INK, inkLine } from '../theme';
 type Dock = 'photo' | 'text' | 'sticker' | 'frame' | 'look';
 const INKS: ColorName[] = ['black', 'white', 'red', 'yellow', 'blue', 'green'];
 const FRAMES: (FrameStyle | 'none')[] = ['none', 'line', 'double', 'rounded', 'corners', 'dashed'];
+/** Every look, in the order of its chips. */
+const LOOK_STYLES: PictureStyle[] = [...STYLE_NAMES, ...TEST_STYLE_NAMES];
+const NO_DESIGNS: Design[] = [];
 /** A short pause before inking, so quick taps through techniques don't each start one. */
 const EDIT_SETTLE_MS = 200;
 const clamp = (v: number, a = 0, b = 1) => Math.max(a, Math.min(b, v));
@@ -120,7 +124,7 @@ export function PhotoScreen({ photo: initialPhoto, scene, style: s0, fromShare }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const design = useMemo((): Design | null => {
+  const designFor = useMemo(() => (style: PictureStyle): Design | null => {
     if (!e.photo) return null;
     const sc = emptyScene(orientation);
     const { width: W, height: H } = sceneSize(sc);
@@ -130,10 +134,15 @@ export function PhotoScreen({ photo: initialPhoto, scene, style: s0, fromShare }
     if (e.sticker) sc.layers.push({ type: 'sticker', sticker: e.sticker, box: { x: W - 150, y: 30, width: 120, height: 120 }, color: e.ink === 'white' ? 'red' : e.ink });
     if (e.frame !== 'none') sc.layers.push({ type: 'frame', style: e.frame, color: e.ink === 'white' ? 'black' : e.ink });
     return { scene: sc, style, kind: 'photo', title: e.caption.trim() || 'Photo' };
-  }, [e, style, adj, orientation]);
+  }, [e, adj, orientation]);
+  const design = useMemo(() => designFor(style), [designFor, style]);
 
-  // Inked only while "On badge" is showing; finished pictures are kept per technique and setting.
-  const { prepared, last } = usePrepared(app, design, EDIT_SETTLE_MS, mode === 'badge');
+  // Inked while "On badge" is showing. The Look dock also inks every look in the background, the selected
+  // one first and then in chip order; that pauses while a finger moves the photo or another screen is on top.
+  const [touching, setTouching] = useState(false);
+  const preload = dock === 'look' && !touching && nav.route.name === 'photo';
+  const ahead = useMemo(() => (preload ? LOOK_STYLES.map(designFor).filter((d) => d !== null) : NO_DESIGNS), [preload, designFor]);
+  const { prepared, last } = usePrepared(app, design, EDIT_SETTLE_MS, { enabled: mode === 'badge' || preload, ahead });
   const ink = useFloodOnce(e.photo, prepared);
   const previewW = orientation === 'portrait' ? Math.min(280, screenW * 0.7) : screenW - 50;
 
@@ -162,6 +171,7 @@ export function PhotoScreen({ photo: initialPhoto, scene, style: s0, fromShare }
             crop={e.crop}
             original={mode === 'original'}
             onCommit={(zoom, crop) => set({ zoom, crop })}
+            onTouching={setTouching}
           >
             {mode === 'badge' ? (
               <DesignPreview prepared={prepared ?? last} width={previewW} orientation={orientation} show="badge" working={!prepared} tilt={-1.5} shadow={INK.black} device />
@@ -192,7 +202,7 @@ export function PhotoScreen({ photo: initialPhoto, scene, style: s0, fromShare }
             {dock === 'look' && (
               <View style={{ alignSelf: 'stretch' }}>
                 <ChipStrip>
-                  {[...STYLE_NAMES, ...TEST_STYLE_NAMES].map((n) => (
+                  {LOOK_STYLES.map((n) => (
                     <Chip key={n} label={STYLES[n].label} on={style === n} onPress={() => pickStyle(n)} />
                   ))}
                 </ChipStrip>
@@ -353,6 +363,7 @@ function PhotoCrop({
   crop,
   original,
   onCommit,
+  onTouching,
   children,
 }: {
   image: SkImage | null;
@@ -364,6 +375,8 @@ function PhotoCrop({
   /** Show the plain photo, which pinches and drags; otherwise `children`. */
   original: boolean;
   onCommit: (zoom: number, crop: { x: number; y: number }) => void;
+  /** A finger started or stopped moving the photo. Must be stable (a state setter). */
+  onTouching: (touching: boolean) => void;
   children: React.ReactNode;
 }) {
   const aspect = orientation === 'portrait' ? 2 / 3 : 3 / 2;
@@ -396,6 +409,7 @@ function PhotoCrop({
       onMoveShouldSetPanResponder: (ev, gs) => g.current.original && g.current.fit === 'cover' && !!g.current.image && (ev.nativeEvent.touches.length > 1 || Math.abs(gs.dx) + Math.abs(gs.dy) > 4),
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (ev) => {
+        onTouching(true);
         box.current?.measure((_x: number, _y: number, w: number, h: number, px: number, py: number) => Object.assign(g.current, { viewW: w || 1, viewH: h || 1, pageX: px, pageY: py }));
         g.current.cur = null;
         begin(ev);
@@ -427,10 +441,12 @@ function PhotoCrop({
         s.start = null;
         if (s.cur) s.onCommit(s.cur.zoom, s.cur.crop);
         setLive(null);
+        onTouching(false);
       },
       onPanResponderTerminate: () => {
         g.current.start = null;
         setLive(null);
+        onTouching(false);
       },
     });
   });

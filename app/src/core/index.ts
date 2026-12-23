@@ -36,6 +36,7 @@ export * from './design/catalog';
 export * from './model/storage';
 export * from './model/badges';
 export * from './model/library';
+export * from './model/previewQueue';
 export * from './model/progress';
 export * from './model/proximity';
 export * from './model/screenCheck';
