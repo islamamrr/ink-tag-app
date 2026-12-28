@@ -169,6 +169,14 @@ export function TemplatesHome() {
   const shown = new Set(popular.map((e) => e.id));
   const scratch = catalog.entries.filter((e) => e.category.includes(SCRATCH));
   const list = cat === 'all' ? catalog.list().filter((e) => !shown.has(e.id)) : cat === 'live' ? catalog.list({ live: true }) : cat === 'blank' ? scratch : catalog.list({ category: cat });
+  const placed = new Set(shown);
+  const groups = catalog.categories
+    .map((c) => {
+      const entries = list.filter((e) => e.category.includes(c.id) && !placed.has(e.id));
+      entries.forEach((e) => placed.add(e.id));
+      return { ...c, entries };
+    })
+    .filter((g) => g.entries.length > 0);
   const cats = [{ id: 'all', title: 'All' }, ...catalog.categories, { id: 'live', title: 'Live' }, { id: 'blank', title: 'Blank' }];
   const photos = app.library
     .list()
@@ -232,10 +240,20 @@ export function TemplatesHome() {
         </Card>
       )}
 
-      <Col gap={10}>
-        <Label>{cat === 'all' ? 'More prints' : cat === 'blank' ? 'Start from a blank badge' : (cats.find((c) => c.id === cat)?.title ?? '')}</Label>
-        <Grid entries={list} cols={3} />
-      </Col>
+      {cat === 'all' ? (
+        // The rest, in the filters' groups, each print once (in its first group).
+        groups.map((g) => (
+          <Col key={g.id} gap={10}>
+            <Label>{g.title}</Label>
+            <Grid entries={g.entries} cols={3} />
+          </Col>
+        ))
+      ) : (
+        <Col gap={10}>
+          <Label>{cat === 'blank' ? 'Start from a blank badge' : (cats.find((c) => c.id === cat)?.title ?? '')}</Label>
+          <Grid entries={list} cols={3} />
+        </Col>
+      )}
 
     </Screen>
   );
