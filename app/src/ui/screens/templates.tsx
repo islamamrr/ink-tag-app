@@ -36,12 +36,13 @@ export function TemplateTile({ e, width, index = 0 }: { e: CatalogEntry; width: 
   return (
     <Pressable onPress={() => nav.push({ name: 'template', id: e.id })} style={({ pressed }) => [{ width, gap: 6 }, pressed && { opacity: 0.75 }]} accessibilityRole="button" accessibilityLabel={e.def.title}>
       <TemplateThumb app={app} entry={e} width={width} orientation={badge?.orientation ?? 'portrait'} tilt={tiltFor(index)} />
-      <Text style={[tx.strong, { fontSize: width < 110 ? 17 : 19, lineHeight: width < 110 ? 18 : 20, minHeight: width < 110 ? 36 : 40, marginTop: 2 }]} numberOfLines={2}>
-        {e.def.title}
-      </Text>
-      <View style={{ marginTop: -4, minHeight: 14 }}>
+      {/* The tag sits above the name, so tags line up across a row however long the names run. */}
+      <View style={{ marginTop: 2, height: 14, justifyContent: 'flex-end' }}>
         {t !== '' && <Meta text={t} size={width < 110 ? TYPE.labelS : TYPE.label} color={e.behaviour === 'live' ? (tx.sf.flood ? tx.sf.fg : LIVE_GREEN) : undefined} />}
       </View>
+      <Text style={[tx.strong, { fontSize: width < 110 ? 17 : 19, lineHeight: width < 110 ? 18 : 20, marginTop: -4 }]} numberOfLines={2}>
+        {e.def.title}
+      </Text>
     </Pressable>
   );
 }
