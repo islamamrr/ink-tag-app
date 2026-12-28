@@ -36,7 +36,7 @@ export function TemplateTile({ e, width, index = 0 }: { e: CatalogEntry; width: 
   return (
     <Pressable onPress={() => nav.push({ name: 'template', id: e.id })} style={({ pressed }) => [{ width, gap: 6 }, pressed && { opacity: 0.75 }]} accessibilityRole="button" accessibilityLabel={e.def.title}>
       <TemplateThumb app={app} entry={e} width={width} orientation={badge?.orientation ?? 'portrait'} tilt={tiltFor(index)} />
-      <Text style={[tx.strong, { fontSize: width < 110 ? 17 : 19, lineHeight: width < 110 ? 18 : 20, marginTop: 2 }]} numberOfLines={2}>
+      <Text style={[tx.strong, { fontSize: width < 110 ? 17 : 19, lineHeight: width < 110 ? 18 : 20, minHeight: width < 110 ? 36 : 40, marginTop: 2 }]} numberOfLines={2}>
         {e.def.title}
       </Text>
       <View style={{ marginTop: -4 }}>
