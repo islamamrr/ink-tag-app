@@ -1,6 +1,6 @@
 // Badge pictures on screen: a design's six-colour preview (drawn and
 // dithered on the phone, exactly what the badge will show), the library's
-// saved thumbnails, and template thumbnails drawn from sample content. Each
+// saved thumbnails, and template thumbnails drawn once from sample content. Each
 // sits in a print frame: black outline, hard shadow, a slight tilt.
 
 import { type SkImage } from '@shopify/react-native-skia';
@@ -8,8 +8,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Text, View, type ViewStyle } from 'react-native';
 
 import { type CatalogEntry, type Design, type InkTag, type Orientation, type Prepared, toBase64 } from '../core';
-import { templateDesign } from '../services/app';
 import { toSkImage } from '../services/render';
+import { createTemplateThumbs } from '../services/templateFiles';
+import { type TemplateThumbs } from '../services/templateThumbs';
 import { Placeholder } from './kit';
 import { INK, mainInk, type Flood, type Shares } from './theme';
 
@@ -248,72 +249,46 @@ export function ItemThumb({ app, itemId, width, orientation, bold, ...look }: { 
 
 // ------------------------------------------------------------------ template thumbnails
 
-// Drawn one at a time from sample content and cached for the session, so
-// scrolling the Templates tab doesn't redraw anything.
-const tplCache = new Map<string, SkImage>();
-/** Each template's inks, from its sample drawn upright in its first layout. */
-const tplShares = new Map<string, Shares>();
-const inkListeners = new Set<() => void>();
-const waiting = new Map<string, ((i: SkImage | null) => void)[]>();
-let queue: Promise<unknown> = Promise.resolve();
-
-function drawTemplate(app: InkTag, e: CatalogEntry, orientation: Orientation, layout: number): Promise<SkImage | null> {
-  const key = `${e.id}:${orientation}:${layout}`;
-  const hit = tplCache.get(key);
-  if (hit) return Promise.resolve(hit);
-  return new Promise((resolve) => {
-    const list = waiting.get(key);
-    if (list) return void list.push(resolve);
-    waiting.set(key, [resolve]);
-    queue = queue.then(async () => {
-      let img: SkImage | null = null;
-      try {
-        const design = templateDesign(e, e.sample, { layout, orientation });
-        const p = await app.prepare(design);
-        img = toSkImage(p.converted.display);
-        if (img) tplCache.set(key, img);
-        if (!tplShares.has(e.id)) {
-          tplShares.set(e.id, p.converted.shares);
-          inkListeners.forEach((l) => l());
-        }
-      } catch {
-        img = null;
-      }
-      waiting.get(key)?.forEach((r) => r(img));
-      waiting.delete(key);
-    });
-  });
+// Drawn once from sample content, saved on the phone and shown from the
+// file on every later launch (services/templateThumbs.ts), so opening the
+// app doesn't redraw and dither every template again.
+let thumbs: { app: InkTag; cache: TemplateThumbs } | null = null;
+function templateThumbs(app: InkTag): TemplateThumbs {
+  if (thumbs?.app !== app) thumbs = { app, cache: createTemplateThumbs(app) };
+  return thumbs.cache;
 }
 
 export function TemplateThumb({ app, entry, width, orientation, layout = 0, ...look }: { app: InkTag; entry: CatalogEntry; width: number; orientation: Orientation; layout?: number } & PrintLook) {
+  const cache = templateThumbs(app);
   const key = `${entry.id}:${orientation}:${layout}`;
-  const [drawn, setDrawn] = useState<{ key: string; img: SkImage | null } | null>(null);
-  const img = tplCache.get(key) ?? (drawn?.key === key ? drawn.img : null);
+  const [got, setGot] = useState<{ key: string; uri: string } | null>(null);
+  const uri = cache.peek(entry, orientation, layout)?.uri ?? (got?.key === key ? got.uri : null);
   useEffect(() => {
-    if (tplCache.has(key)) return;
+    if (cache.peek(entry, orientation, layout)) return;
     let live = true;
-    drawTemplate(app, entry, orientation, layout).then((i) => live && setDrawn({ key, img: i }));
+    cache.get(entry, orientation, layout).then((t) => live && t && setGot({ key, uri: t.uri }));
     return () => {
       live = false;
     };
-  }, [app, entry, orientation, layout, key]);
+  }, [cache, entry, orientation, layout, key]);
   return (
     <BadgeFrame width={width} orientation={orientation} {...look}>
-      {img ? <SkiaFill image={img} /> : <Placeholder style={{ flex: 1 }} />}
+      {uri ? <FadeImage uri={uri} /> : <Placeholder style={{ flex: 1 }} />}
     </BadgeFrame>
   );
 }
 
 /** A template's flood ink and ink line ("GREEN + RED"), from its sample picture. Blue until it's drawn. */
 export function useTemplateInk(app: InkTag, entry: CatalogEntry | undefined): { flood: Flood; shares: Shares | null } {
+  const cache = templateThumbs(app);
   const [, bump] = useState(0);
   useEffect(() => {
-    if (!entry || tplShares.has(entry.id)) return;
-    const l = () => bump((n) => n + 1);
-    inkListeners.add(l);
-    void drawTemplate(app, entry, 'portrait', 0);
-    return () => void inkListeners.delete(l);
-  }, [app, entry]);
-  const shares = entry ? (tplShares.get(entry.id) ?? null) : null;
+    if (!entry) return;
+    const off = cache.onChange(() => bump((n) => n + 1));
+    // Once the saved thumbnails are known, draw this one only if it's missing.
+    void cache.get(entry, 'portrait', 0).then(() => bump((n) => n + 1));
+    return off;
+  }, [cache, entry]);
+  const shares = entry ? cache.shares(entry) : null;
   return { flood: mainInk(shares), shares };
 }
