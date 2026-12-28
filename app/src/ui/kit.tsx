@@ -295,7 +295,8 @@ export function Chip({ label, on, onPress, swatch, swatches }: { label: string; 
       ? { borderColor: sf.fg }
       : { backgroundColor: sf.card, borderColor: INK.black };
   const color = on ? (yellowFlood ? INK.paper : INK.black) : sf.flood ? sf.fg : sf.cardFg;
-  const shadow = on ? (sf.flood ? (yellowFlood ? INK.blue : INK.black) : INK.blue) : null;
+  // Every pill casts a hard shadow (riso-style.md); the chosen one in a second ink.
+  const shadow = on ? (sf.flood ? (yellowFlood ? INK.blue : INK.black) : INK.blue) : sf.flood ? null : INK.black;
   return (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityState={{ selected: !!on }} accessibilityLabel={label} hitSlop={4}>
       {shadow ? <View style={{ position: 'absolute', left: SHADOW.chipX, top: SHADOW.chipY, right: -SHADOW.chipX, bottom: -SHADOW.chipY, borderRadius: 22, backgroundColor: shadow }} /> : null}

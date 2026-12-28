@@ -204,7 +204,6 @@ export function TemplatesHome() {
         ))}
       </ChipStrip>
 
-
       {cat === 'all' && popular.length > 0 && (
         <Col gap={10}>
           <Label>Popular</Label>
