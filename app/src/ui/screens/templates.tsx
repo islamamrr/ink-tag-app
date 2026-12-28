@@ -166,9 +166,9 @@ export function TemplatesHome() {
     .filter(Boolean)
     .slice(0, 6);
   const shown = new Set(popular.map((e) => e.id));
-  const list = cat === 'all' ? catalog.list().filter((e) => !shown.has(e.id)) : cat === 'live' ? catalog.list({ live: true }) : catalog.list({ category: cat });
   const scratch = catalog.entries.filter((e) => e.category.includes(SCRATCH));
-  const cats = [{ id: 'all', title: 'All' }, ...catalog.categories, { id: 'live', title: 'Live' }];
+  const list = cat === 'all' ? catalog.list().filter((e) => !shown.has(e.id)) : cat === 'live' ? catalog.list({ live: true }) : cat === 'blank' ? scratch : catalog.list({ category: cat });
+  const cats = [{ id: 'all', title: 'All' }, ...catalog.categories, { id: 'live', title: 'Live' }, { id: 'blank', title: 'Blank' }];
   const photos = app.library
     .list()
     .filter((i) => i.kind === 'photo')
@@ -179,14 +179,6 @@ export function TemplatesHome() {
       {nav.notice && <Note onClose={() => nav.setNotice(null)}>{nav.notice}</Note>}
       <NowOnLine />
       <PhotoBlock onPress={() => nav.push({ name: 'photo' })} />
-      <Col gap={8}>
-        <Meta text="Or start blank" />
-        <Row gap={8} wrap>
-          {scratch.map((e) => (
-            <Chip key={e.id} label={e.def.title} onPress={() => nav.push({ name: 'form', id: e.id })} />
-          ))}
-        </Row>
-      </Col>
 
       {photos.length > 0 && (
         <Col gap={10}>
@@ -240,7 +232,7 @@ export function TemplatesHome() {
       )}
 
       <Col gap={10}>
-        <Label>{cat === 'all' ? 'More prints' : (cats.find((c) => c.id === cat)?.title ?? '')}</Label>
+        <Label>{cat === 'all' ? 'More prints' : cat === 'blank' ? 'Start from a blank badge' : (cats.find((c) => c.id === cat)?.title ?? '')}</Label>
         <Grid entries={list} cols={3} />
       </Col>
 
