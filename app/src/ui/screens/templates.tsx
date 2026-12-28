@@ -36,7 +36,7 @@ export function TemplateTile({ e, width, index = 0 }: { e: CatalogEntry; width: 
   return (
     <Pressable onPress={() => nav.push({ name: 'template', id: e.id })} style={({ pressed }) => [{ width, gap: 6 }, pressed && { opacity: 0.75 }]} accessibilityRole="button" accessibilityLabel={e.def.title}>
       <TemplateThumb app={app} entry={e} width={width} orientation={badge?.orientation ?? 'portrait'} tilt={tiltFor(index)} />
-      <Text style={[tx.strong, { fontSize: width < 110 ? 17 : 19, marginTop: 2 }]} numberOfLines={1}>
+      <Text style={[tx.strong, { fontSize: width < 110 ? 17 : 19, lineHeight: width < 110 ? 18 : 20, marginTop: 2 }]} numberOfLines={2}>
         {e.def.title}
       </Text>
       <View style={{ marginTop: -4 }}>
@@ -157,8 +157,12 @@ export function TemplatesHome() {
   const nav = useNav();
   const [cat, setCat] = useState<string>('all');
   const pack = catalog.newest();
-  const popular = catalog.popular.map((id) => catalog.get(id)!).filter(Boolean);
-  const list = cat === 'all' ? catalog.list() : cat === 'live' ? catalog.list({ live: true }) : catalog.list({ category: cat });
+  const popular = catalog.popular
+    .map((id) => catalog.get(id)!)
+    .filter(Boolean)
+    .slice(0, 6);
+  const shown = new Set(popular.map((e) => e.id));
+  const list = cat === 'all' ? catalog.list().filter((e) => !shown.has(e.id)) : cat === 'live' ? catalog.list({ live: true }) : catalog.list({ category: cat });
   const scratch = catalog.entries.filter((e) => e.category.includes(SCRATCH));
   const cats = [{ id: 'all', title: 'All' }, ...catalog.categories, { id: 'live', title: 'Live' }];
   const photos = app.library
@@ -232,8 +236,8 @@ export function TemplatesHome() {
       )}
 
       <Col gap={10}>
-        <Label>{cat === 'all' ? 'Everything' : (cats.find((c) => c.id === cat)?.title ?? '')}</Label>
-        <Grid entries={list} />
+        <Label>{cat === 'all' ? 'More prints' : (cats.find((c) => c.id === cat)?.title ?? '')}</Label>
+        <Grid entries={list} cols={3} />
       </Col>
 
     </Screen>
