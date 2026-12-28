@@ -70,8 +70,7 @@ export function NowOnLine() {
   if (!badge) return null;
   const item = badge.shownItemId ? app.library.get(badge.shownItemId) : undefined;
   const what = item?.title ?? (badge.shownAt ? 'Blank' : 'Nothing yet');
-  // A demo badge lives on the phone: "near" would mean nothing there.
-  const status = badge.kind === 'demo' ? 'Demo' : connected ? 'Near' : 'Away';
+  const status = connected ? 'Near' : 'Away';
   const portrait = badge.orientation === 'portrait';
   return (
     <Pressable
@@ -100,10 +99,14 @@ export function NowOnLine() {
                 {what}
               </Text>
             </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 2, borderColor: INK.black, borderRadius: 14, paddingHorizontal: 9, paddingVertical: 3 }}>
-              <InkDot color={badge.kind === 'demo' ? INK.blue : connected ? INK.green : INK.muted} size={8} />
-              <Text style={{ fontFamily: FONT.monoBold, fontSize: 11, color: INK.black }}>{status.toUpperCase()}</Text>
-            </View>
+            {/* A demo badge needs no status: its label already says demo. */}
+            {badge.kind !== 'demo' && (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 2, borderColor: INK.black, borderRadius: 14, paddingHorizontal: 9, paddingVertical: 3 }}>
+                <InkDot color={connected ? INK.green : INK.muted} size={8} />
+                <Text style={{ fontFamily: FONT.monoBold, fontSize: 11, color: INK.black }}>{status.toUpperCase()}</Text>
+              </View>
+            )}
+            <Icon name="next" size={20} stroke={2.6} />
           </View>
         </HardShadow>
       )}
