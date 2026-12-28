@@ -88,9 +88,9 @@ export function NowOnLine() {
             ]}
           >
             {item ? (
-              <ItemThumb app={app} itemId={item.id} width={portrait ? 40 : 60} orientation={badge.orientation} />
+              <ItemThumb app={app} itemId={item.id} width={portrait ? 50 : 76} orientation={badge.orientation} />
             ) : (
-              <View style={{ width: portrait ? 40 : 60, aspectRatio: portrait ? 2 / 3 : 1.5, borderWidth: 2, borderColor: INK.black, backgroundColor: INK.paper, overflow: 'hidden' }}>
+              <View style={{ width: portrait ? 50 : 76, aspectRatio: portrait ? 2 / 3 : 1.5, borderWidth: 2, borderColor: INK.black, backgroundColor: INK.paper, overflow: 'hidden' }}>
                 <Hatch />
               </View>
             )}
