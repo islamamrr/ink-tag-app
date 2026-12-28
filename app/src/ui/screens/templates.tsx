@@ -26,7 +26,7 @@ export const routeFor = (e: CatalogEntry): Route =>
         : { name: 'form', id: e.id };
 
 /** A tag only where a print works differently from fill in and send. One kind of word: how it behaves. */
-const tag = (e: CatalogEntry) => (e.behaviour === 'live' ? 'Live' : e.behaviour === 'board' ? 'One-tap set' : e.behaviour === 'list' ? 'Checklist' : '');
+const tag = (e: CatalogEntry) => (e.behaviour === 'live' ? 'Live' : e.behaviour === 'board' ? 'Tap to switch' : e.behaviour === 'list' ? 'Checklist' : '');
 
 export function TemplateTile({ e, width, index = 0 }: { e: CatalogEntry; width: number; index?: number }) {
   const { app, badge } = useServices();
@@ -341,7 +341,7 @@ function Facts({ e }: { e: CatalogEntry }) {
   if (e.fills) facts.push(['You fill in', e.fills]);
   facts.push(['Hangs', `Upright or sideways · ${e.def.layouts === 1 ? '1 layout' : `${e.def.layouts} layouts`}`]);
   if (e.behaviour === 'live' && e.live) facts.push(['Live', `${e.live.map((r) => LIVE_RULES[r].label).join(', ')}. Your phone sends each update.`]);
-  if (e.behaviour === 'board') facts.push(['One-tap set', 'A set of ready pictures. Tap one and it goes to your badge.']);
+  if (e.behaviour === 'board') facts.push(['Tap to switch', 'A set of ready pictures. Tap one and it goes to your badge.']);
   if (e.behaviour === 'list') facts.push(['Checklist', 'Tick items in the app, then update your badge.']);
   return (
     <Col gap={12} style={{ borderTopWidth: 2, borderTopColor: sf.fg, paddingTop: 12 }}>
