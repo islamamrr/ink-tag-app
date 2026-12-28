@@ -124,7 +124,7 @@ export function GalleryScreen() {
                     accessibilityLabel={`${it.title}${onBadge ? ', on your badge' : isKept ? ', kept on your badge' : ''}${it.favourite ? ', favourite' : ''}`}
                   >
                     <View>
-                      <ItemThumb app={app} itemId={it.id} width={tileW} orientation={it.scene.orientation} tilt={tiltFor(i)} sticker={onBadge ? 'ON BADGE' : isKept ? 'KEPT' : undefined} />
+                      <ItemThumb app={app} itemId={it.id} width={tileW} orientation={it.scene.orientation} tilt={tiltFor(i)} shadow={INK.black} sticker={onBadge ? 'ON BADGE' : isKept ? 'KEPT' : undefined} stickerInk={onBadge ? INK.blue : INK.red} />
                       {it.favourite && (
                         <View style={{ position: 'absolute', left: 8, top: 8, width: 30, height: 30, borderRadius: 15, backgroundColor: INK.paper, borderWidth: 2, borderColor: INK.black, alignItems: 'center', justifyContent: 'center' }}>
                           <Icon name="heart" size={16} color={INK.red} fill />

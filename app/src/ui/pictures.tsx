@@ -22,12 +22,14 @@ export interface PrintLook {
   shadow?: string;
   /** A sticker on the corner ("ON BADGE"). */
   sticker?: string;
+  /** The sticker's ink (red by default). */
+  stickerInk?: string;
   /** Show it on the drawn badge (bezel, lanyard slot) instead of as a bare print. For hero pictures. */
   device?: boolean;
 }
 
 /** The badge's outline around a picture, at its real 2:3 (or 3:2) shape, as a print. */
-export function BadgeFrame({ width, orientation, children, bold, style, tilt = 0, shadow, sticker, device }: { width: number; orientation: Orientation; children?: React.ReactNode; bold?: boolean; style?: ViewStyle } & PrintLook) {
+export function BadgeFrame({ width, orientation, children, bold, style, tilt = 0, shadow, sticker, stickerInk = INK.red, device }: { width: number; orientation: Orientation; children?: React.ReactNode; bold?: boolean; style?: ViewStyle } & PrintLook) {
   if (device)
     return (
       <BadgeDevice width={width} orientation={orientation} tilt={tilt} shadow={shadow} sticker={sticker} style={style}>
@@ -41,7 +43,7 @@ export function BadgeFrame({ width, orientation, children, bold, style, tilt = 0
       {shadow && <View style={{ position: 'absolute', left: off, top: off, right: -off, bottom: -off, backgroundColor: shadow }} />}
       <View style={[{ flex: 1, borderWidth: bold ? 3.5 : 2, borderColor: INK.black, overflow: 'hidden', backgroundColor: INK.white }, style]}>{children}</View>
       {sticker && (
-        <View style={{ position: 'absolute', right: -6, top: -8, backgroundColor: INK.red, borderWidth: 2, borderColor: INK.black, paddingHorizontal: 6, paddingVertical: 2, transform: [{ rotate: '4deg' }] }}>
+        <View style={{ position: 'absolute', right: -6, top: -8, backgroundColor: stickerInk, borderWidth: 2, borderColor: INK.black, paddingHorizontal: 6, paddingVertical: 2, transform: [{ rotate: '4deg' }] }}>
           <Text style={{ fontFamily: 'SpaceMono-Bold', fontSize: 10, color: INK.paper }}>{sticker}</Text>
         </View>
       )}
