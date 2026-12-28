@@ -240,3 +240,17 @@ test('app state keeps prefs, drafts, boards and the live job', async () => {
   expect(b.board('status-board')?.label).toBe('Lunch');
   expect(b.live()).toBeNull();
 });
+
+test('look-alike templates show as one card with styles, and old ids still open', () => {
+  const ids = cat.list().map((e) => e.id);
+  for (const style of ['colour-name', 'conference-badge', 'hello-sticker', 'status-sign', 'day-date']) {
+    expect(ids).not.toContain(style);
+    expect(cat.get(style)).toBeDefined();
+  }
+  expect(cat.styles('colour-name').map((s) => s.id)).toEqual(['name-badge', 'colour-name', 'conference-badge', 'hello-sticker']);
+  expect(cat.cardOf('day-date')).toBe('clock');
+  expect(cat.styles('todo')).toEqual([]);
+  expect(cat.search('conference').map((e) => e.id)).toEqual(['name-badge']);
+  expect(new Set(cat.popular).size).toBe(cat.popular.length);
+  expect(cat.popular).not.toContain('colour-name');
+});
