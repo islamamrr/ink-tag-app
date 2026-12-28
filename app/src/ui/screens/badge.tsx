@@ -84,7 +84,7 @@ function DemoButton({ label = 'Use a demo badge' }: { label?: string }) {
         try {
           const r = await app.addDemoBadge({});
           await state.setPrefs({ welcomed: true });
-          nav.setNotice(`${r.badge.name} added. It lives on this phone and shows "Hello".`);
+          nav.setNotice(`${r.badge.name} added. It lives on this phone, so you can try everything.`);
           nav.home('templates');
         } finally {
           setBusy(false);
