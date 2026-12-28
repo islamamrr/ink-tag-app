@@ -204,6 +204,14 @@ export function TemplatesHome() {
         ))}
       </ChipStrip>
 
+
+      {cat === 'all' && popular.length > 0 && (
+        <Col gap={10}>
+          <Label>Popular</Label>
+          <Grid entries={popular} cols={3} />
+        </Col>
+      )}
+
       {cat === 'all' && pack && (
         <Card onPress={() => nav.push({ name: 'pack', id: pack.id })} label={`New: ${pack.title}`} style={{ paddingVertical: 12 }}>
           <Row gap={12}>
@@ -222,13 +230,6 @@ export function TemplatesHome() {
             <Icon name="next" size={22} stroke={2.8} />
           </Row>
         </Card>
-      )}
-
-      {cat === 'all' && popular.length > 0 && (
-        <Col gap={10}>
-          <Label>Popular</Label>
-          <Grid entries={popular} cols={3} />
-        </Col>
       )}
 
       <Col gap={10}>
