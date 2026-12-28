@@ -176,14 +176,14 @@ export function TemplatesHome() {
       {nav.notice && <Note onClose={() => nav.setNotice(null)}>{nav.notice}</Note>}
       <NowOnLine />
       <PhotoBlock onPress={() => nav.push({ name: 'photo' })} />
-      <ChipStrip>
-        <View style={{ justifyContent: 'center', paddingRight: 2 }}>
-          <Meta text="Start blank" />
-        </View>
-        {scratch.map((e) => (
-          <Chip key={e.id} label={e.def.title} onPress={() => nav.push({ name: 'form', id: e.id })} />
-        ))}
-      </ChipStrip>
+      <Col gap={8}>
+        <Meta text="Or start blank" />
+        <Row gap={8} wrap>
+          {scratch.map((e) => (
+            <Chip key={e.id} label={e.def.title} onPress={() => nav.push({ name: 'form', id: e.id })} />
+          ))}
+        </Row>
+      </Col>
 
       {photos.length > 0 && (
         <Col gap={10}>
