@@ -204,7 +204,7 @@ export function TemplatesHome() {
 
       <Row style={{ justifyContent: 'space-between', alignItems: 'flex-end', marginTop: SPACE.s }}>
         <H size={TYPE.headingL}>Or start from a print</H>
-        <Meta text={`${catalog.entries.length} prints`} />
+        <Meta text={`${catalog.cardCount} prints`} />
       </Row>
 
       <ChipStrip>
@@ -314,12 +314,23 @@ export function TemplatePreview({ id }: { id: string }) {
       </Screen>
     );
   const orientation = badge?.orientation ?? 'portrait';
+  const styles = catalog.styles(e.id);
   const w = orientation === 'portrait' ? Math.min(270, width * 0.66) : width - 70;
   const meta = inkLine(ink.shares) || e.def.title;
   return (
     <Screen onBack={nav.pop} back="Print" title={meta} flood={ink.flood} footer={<Btn kind="primary" label="Use this template" onPress={() => nav.replace(routeFor(e))} />}>
       <View style={{ alignItems: 'center', gap: 18, paddingTop: 14, paddingBottom: 4 }}>
         <TemplateThumb app={app} entry={e} width={w} orientation={orientation} layout={layout} tilt={-2} shadow={INK.black} device />
+        {styles.length > 1 && (
+          <Col gap={6} style={{ alignItems: 'center' }}>
+            <Meta text="Style" />
+            <Row gap={8} wrap style={{ justifyContent: 'center' }}>
+              {styles.map((st) => (
+                <Chip key={st.id} label={st.name} on={st.id === e.id} onPress={() => st.id !== e.id && nav.replace({ name: 'template', id: st.id })} />
+              ))}
+            </Row>
+          </Col>
+        )}
         {e.def.layouts > 1 && (
           <Row gap={8}>
             {Array.from({ length: e.def.layouts }, (_, i) => (

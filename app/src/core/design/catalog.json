@@ -1,5 +1,5 @@
 {
- "version": 1,
+ "version": 2,
  "categories": [
   {
    "id": "work",
@@ -88,6 +88,46 @@
   "status-board",
   "countdown",
   "wifi-qr"
+ ],
+ "styles": [
+  [
+   [
+    "name-badge",
+    "Classic"
+   ],
+   [
+    "colour-name",
+    "Colour blocks"
+   ],
+   [
+    "conference-badge",
+    "Conference"
+   ],
+   [
+    "hello-sticker",
+    "Hello, my name is"
+   ]
+  ],
+  [
+   [
+    "status-board",
+    "Set to tap"
+   ],
+   [
+    "status-sign",
+    "One sign"
+   ]
+  ],
+  [
+   [
+    "clock",
+    "Time and date"
+   ],
+   [
+    "day-date",
+    "Date only"
+   ]
+  ]
  ],
  "templates": [
   {
