@@ -336,10 +336,19 @@ export function Chips<V extends string | number>({
 
 /** A horizontally scrolling chip row, bleeding to the screen edges. */
 export function ChipStrip({ children }: { children: ReactNode }) {
+  const sf = useSurface();
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginHorizontal: -20 }} contentContainerStyle={{ gap: 8, paddingHorizontal: 20, paddingVertical: 4 }}>
-      {children}
-    </ScrollView>
+    <View style={{ marginHorizontal: -20 }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingHorizontal: 20, paddingVertical: 4 }}>
+        {children}
+      </ScrollView>
+      {/* The right edge fades into the ground, so a cut chip reads as "more this way". */}
+      <View pointerEvents="none" style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 36, flexDirection: 'row' }}>
+        {[0.15, 0.35, 0.6, 0.85].map((a) => (
+          <View key={a} style={{ flex: 1, backgroundColor: sf.ground, opacity: a }} />
+        ))}
+      </View>
+    </View>
   );
 }
 
