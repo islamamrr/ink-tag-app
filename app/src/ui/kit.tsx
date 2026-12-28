@@ -295,7 +295,8 @@ export function Chip({ label, on, onPress, swatch, swatches }: { label: string; 
       ? { borderColor: sf.fg }
       : { backgroundColor: sf.card, borderColor: INK.black };
   const color = on ? (yellowFlood ? INK.paper : INK.black) : sf.flood ? sf.fg : sf.cardFg;
-  const shadow = on ? (sf.flood ? (yellowFlood ? INK.blue : INK.black) : INK.blue) : null;
+  // Every pill casts a hard shadow (riso-style.md); the chosen one in a second ink.
+  const shadow = on ? (sf.flood ? (yellowFlood ? INK.blue : INK.black) : INK.blue) : sf.flood ? null : INK.black;
   return (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityState={{ selected: !!on }} accessibilityLabel={label} hitSlop={4}>
       {shadow ? <View style={{ position: 'absolute', left: SHADOW.chipX, top: SHADOW.chipY, right: -SHADOW.chipX, bottom: -SHADOW.chipY, borderRadius: 22, backgroundColor: shadow }} /> : null}
@@ -336,10 +337,19 @@ export function Chips<V extends string | number>({
 
 /** A horizontally scrolling chip row, bleeding to the screen edges. */
 export function ChipStrip({ children }: { children: ReactNode }) {
+  const sf = useSurface();
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginHorizontal: -20 }} contentContainerStyle={{ gap: 8, paddingHorizontal: 20, paddingVertical: 4 }}>
-      {children}
-    </ScrollView>
+    <View style={{ marginHorizontal: -20 }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingHorizontal: 20, paddingVertical: 4 }}>
+        {children}
+      </ScrollView>
+      {/* The right edge fades into the ground, so a cut chip reads as "more this way". */}
+      <View pointerEvents="none" style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 36, flexDirection: 'row' }}>
+        {[0.15, 0.35, 0.6, 0.85].map((a) => (
+          <View key={a} style={{ flex: 1, backgroundColor: sf.ground, opacity: a }} />
+        ))}
+      </View>
+    </View>
   );
 }
 

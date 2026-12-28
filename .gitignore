@@ -6,3 +6,6 @@ firmware/sdkconfig
 firmware/sdkconfig.old
 firmware/managed_components/
 firmware/build-*/
+
+# design-hillclimb evidence and judge replies (screenshots stay local)
+.hillclimb/

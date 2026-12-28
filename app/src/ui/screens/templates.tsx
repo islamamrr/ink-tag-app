@@ -25,8 +25,8 @@ export const routeFor = (e: CatalogEntry): Route =>
         ? { name: 'live', id: e.id }
         : { name: 'form', id: e.id };
 
-/** Every tile has a tag line, so rows of tiles line up. */
-const tag = (e: CatalogEntry) => (e.behaviour === 'live' ? 'Live' : e.behaviour === 'board' ? 'Tap to send' : e.behaviour === 'list' ? 'Tick list' : 'Fill in');
+/** A tag only where a print works differently from fill in and send. One kind of word: how it behaves. */
+const tag = (e: CatalogEntry) => (e.behaviour === 'live' ? 'Live' : e.behaviour === 'board' ? 'Tap to switch' : e.behaviour === 'list' ? 'Checklist' : '');
 
 export function TemplateTile({ e, width, index = 0 }: { e: CatalogEntry; width: number; index?: number }) {
   const { app, badge } = useServices();
@@ -35,13 +35,14 @@ export function TemplateTile({ e, width, index = 0 }: { e: CatalogEntry; width: 
   const t = tag(e);
   return (
     <Pressable onPress={() => nav.push({ name: 'template', id: e.id })} style={({ pressed }) => [{ width, gap: 6 }, pressed && { opacity: 0.75 }]} accessibilityRole="button" accessibilityLabel={e.def.title}>
-      <TemplateThumb app={app} entry={e} width={width} orientation={badge?.orientation ?? 'portrait'} tilt={tiltFor(index)} />
-      <Text style={[tx.strong, { fontSize: width < 110 ? 17 : 19, marginTop: 2 }]} numberOfLines={1}>
+      <TemplateThumb app={app} entry={e} width={width} orientation={badge?.orientation ?? 'portrait'} tilt={tiltFor(index)} shadow={tx.sf.flood ? undefined : INK.black} />
+      {/* The tag sits above the name, so tags line up across a row however long the names run. */}
+      <View style={{ marginTop: 2, height: 14, justifyContent: 'flex-end' }}>
+        {t !== '' && <Meta text={t} size={width < 110 ? TYPE.labelS : TYPE.label} color={e.behaviour === 'live' ? (tx.sf.flood ? tx.sf.fg : LIVE_GREEN) : undefined} />}
+      </View>
+      <Text style={[tx.strong, { fontSize: width < 110 ? 17 : 19, lineHeight: width < 110 ? 18 : 20, marginTop: -4 }]} numberOfLines={2}>
         {e.def.title}
       </Text>
-      <View style={{ marginTop: -4 }}>
-        <Meta text={t} size={width < 110 ? TYPE.labelS : TYPE.label} color={e.behaviour === 'live' ? (tx.sf.flood ? tx.sf.fg : LIVE_GREEN) : undefined} />
-      </View>
     </Pressable>
   );
 }
@@ -70,7 +71,7 @@ export function NowOnLine() {
   if (!badge) return null;
   const item = badge.shownItemId ? app.library.get(badge.shownItemId) : undefined;
   const what = item?.title ?? (badge.shownAt ? 'Blank' : 'Nothing yet');
-  const status = connected ? 'Near' : badge.kind === 'demo' ? 'Demo' : 'Away';
+  const status = connected ? 'Near' : 'Away';
   const portrait = badge.orientation === 'portrait';
   return (
     <Pressable
@@ -87,9 +88,9 @@ export function NowOnLine() {
             ]}
           >
             {item ? (
-              <ItemThumb app={app} itemId={item.id} width={portrait ? 30 : 48} orientation={badge.orientation} />
+              <ItemThumb app={app} itemId={item.id} width={portrait ? 50 : 76} orientation={badge.orientation} />
             ) : (
-              <View style={{ width: portrait ? 30 : 48, aspectRatio: portrait ? 2 / 3 : 1.5, borderWidth: 2, borderColor: INK.black, backgroundColor: INK.paper, overflow: 'hidden' }}>
+              <View style={{ width: portrait ? 50 : 76, aspectRatio: portrait ? 2 / 3 : 1.5, borderWidth: 2, borderColor: INK.black, backgroundColor: INK.paper, overflow: 'hidden' }}>
                 <Hatch />
               </View>
             )}
@@ -99,10 +100,14 @@ export function NowOnLine() {
                 {what}
               </Text>
             </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 2, borderColor: INK.black, borderRadius: 14, paddingHorizontal: 9, paddingVertical: 3 }}>
-              <InkDot color={connected ? INK.green : badge.kind === 'demo' ? INK.blue : INK.muted} size={8} />
-              <Text style={{ fontFamily: FONT.monoBold, fontSize: 11, color: INK.black }}>{status.toUpperCase()}</Text>
-            </View>
+            {/* A demo badge needs no status: its label already says demo. */}
+            {badge.kind !== 'demo' && (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 2, borderColor: INK.black, borderRadius: 14, paddingHorizontal: 9, paddingVertical: 3 }}>
+                <InkDot color={connected ? INK.green : INK.muted} size={8} />
+                <Text style={{ fontFamily: FONT.monoBold, fontSize: 11, color: INK.black }}>{status.toUpperCase()}</Text>
+              </View>
+            )}
+            <Icon name="next" size={20} stroke={2.6} />
           </View>
         </HardShadow>
       )}
@@ -157,10 +162,22 @@ export function TemplatesHome() {
   const nav = useNav();
   const [cat, setCat] = useState<string>('all');
   const pack = catalog.newest();
-  const popular = catalog.popular.map((id) => catalog.get(id)!).filter(Boolean);
-  const list = cat === 'all' ? catalog.list() : cat === 'live' ? catalog.list({ live: true }) : catalog.list({ category: cat });
+  const popular = catalog.popular
+    .map((id) => catalog.get(id)!)
+    .filter(Boolean)
+    .slice(0, 6);
+  const shown = new Set(popular.map((e) => e.id));
   const scratch = catalog.entries.filter((e) => e.category.includes(SCRATCH));
-  const cats = [{ id: 'all', title: 'All' }, ...catalog.categories, { id: 'live', title: 'Live' }];
+  const list = cat === 'all' ? catalog.list().filter((e) => !shown.has(e.id)) : cat === 'live' ? catalog.list({ live: true }) : cat === 'blank' ? scratch : catalog.list({ category: cat });
+  const placed = new Set(shown);
+  const groups = catalog.categories
+    .map((c) => {
+      const entries = list.filter((e) => e.category.includes(c.id) && !placed.has(e.id));
+      entries.forEach((e) => placed.add(e.id));
+      return { ...c, entries };
+    })
+    .filter((g) => g.entries.length > 0);
+  const cats = [{ id: 'all', title: 'All' }, ...catalog.categories, { id: 'live', title: 'Live' }, { id: 'blank', title: 'Blank' }];
   const photos = app.library
     .list()
     .filter((i) => i.kind === 'photo')
@@ -171,14 +188,6 @@ export function TemplatesHome() {
       {nav.notice && <Note onClose={() => nav.setNotice(null)}>{nav.notice}</Note>}
       <NowOnLine />
       <PhotoBlock onPress={() => nav.push({ name: 'photo' })} />
-      <ChipStrip>
-        <View style={{ justifyContent: 'center', paddingRight: 2 }}>
-          <Meta text="Start blank" />
-        </View>
-        {scratch.map((e) => (
-          <Chip key={e.id} label={e.def.title} onPress={() => nav.push({ name: 'form', id: e.id })} />
-        ))}
-      </ChipStrip>
 
       {photos.length > 0 && (
         <Col gap={10}>
@@ -195,28 +204,8 @@ export function TemplatesHome() {
 
       <Row style={{ justifyContent: 'space-between', alignItems: 'flex-end', marginTop: SPACE.s }}>
         <H size={TYPE.headingL}>Or start from a print</H>
-        <Meta text={`${catalog.entries.length} prints`} />
+        <Meta text={`${catalog.cardCount} prints`} />
       </Row>
-
-      {pack && (
-        <Card onPress={() => nav.push({ name: 'pack', id: pack.id })} label={`New: ${pack.title}`} style={{ paddingVertical: 12 }}>
-          <Row gap={12}>
-            <Col gap={4} style={{ flex: 1 }}>
-              <Row gap={10}>
-                <H size={TYPE.headingL - 2}>{pack.title}</H>
-                <View style={{ backgroundColor: INK.yellow, borderWidth: 2, borderColor: INK.black, paddingHorizontal: 6, paddingVertical: 1, transform: [{ rotate: '-2deg' }] }}>
-                  <Meta text="New pack" size={TYPE.labelS} color={INK.black} />
-                </View>
-              </Row>
-              <Text style={{ fontFamily: FONT.bold, fontSize: 17, lineHeight: 19, color: INK.muted }} numberOfLines={1}>
-                {pack.tagline ?? pack.description}
-              </Text>
-              <Meta text={`${pack.templates.length} templates`} color={INK.blue} />
-            </Col>
-            <Icon name="next" size={22} stroke={2.8} />
-          </Row>
-        </Card>
-      )}
 
       <ChipStrip>
         {cats.map((c) => (
@@ -231,10 +220,40 @@ export function TemplatesHome() {
         </Col>
       )}
 
-      <Col gap={10}>
-        <Label>{cat === 'all' ? 'Everything' : (cats.find((c) => c.id === cat)?.title ?? '')}</Label>
-        <Grid entries={list} />
-      </Col>
+      {cat === 'all' && pack && (
+        <Card onPress={() => nav.push({ name: 'pack', id: pack.id })} label={`New: ${pack.title}`} style={{ paddingVertical: 12 }}>
+          <Row gap={12}>
+            <Col gap={4} style={{ flex: 1 }}>
+              <Row gap={10}>
+                <H size={TYPE.headingL - 2}>{pack.title}</H>
+                <View style={{ backgroundColor: INK.yellow, borderWidth: 2, borderColor: INK.black, paddingHorizontal: 6, paddingVertical: 1, transform: [{ rotate: '-2deg' }] }}>
+                  <Meta text="New pack" size={TYPE.labelS} color={INK.black} />
+                </View>
+              </Row>
+              <Text style={{ fontFamily: FONT.bold, fontSize: 17, lineHeight: 19, color: INK.muted }} numberOfLines={2}>
+                {pack.tagline ?? pack.description}
+              </Text>
+              <Meta text={`${pack.templates.length} prints`} color={INK.blue} />
+            </Col>
+            <Icon name="next" size={22} stroke={2.8} />
+          </Row>
+        </Card>
+      )}
+
+      {cat === 'all' ? (
+        // The rest, in the filters' groups, each print once (in its first group).
+        groups.map((g) => (
+          <Col key={g.id} gap={10}>
+            <Label>{g.title}</Label>
+            <Grid entries={g.entries} cols={3} />
+          </Col>
+        ))
+      ) : (
+        <Col gap={10}>
+          <Label>{cat === 'blank' ? 'Start from a blank badge' : (cats.find((c) => c.id === cat)?.title ?? '')}</Label>
+          <Grid entries={list} cols={3} />
+        </Col>
+      )}
 
     </Screen>
   );
@@ -295,12 +314,23 @@ export function TemplatePreview({ id }: { id: string }) {
       </Screen>
     );
   const orientation = badge?.orientation ?? 'portrait';
+  const styles = catalog.styles(e.id);
   const w = orientation === 'portrait' ? Math.min(270, width * 0.66) : width - 70;
   const meta = inkLine(ink.shares) || e.def.title;
   return (
     <Screen onBack={nav.pop} back="Print" title={meta} flood={ink.flood} footer={<Btn kind="primary" label="Use this template" onPress={() => nav.replace(routeFor(e))} />}>
       <View style={{ alignItems: 'center', gap: 18, paddingTop: 14, paddingBottom: 4 }}>
         <TemplateThumb app={app} entry={e} width={w} orientation={orientation} layout={layout} tilt={-2} shadow={INK.black} device />
+        {styles.length > 1 && (
+          <Col gap={6} style={{ alignItems: 'center' }}>
+            <Meta text="Style" />
+            <Row gap={8} wrap style={{ justifyContent: 'center' }}>
+              {styles.map((st) => (
+                <Chip key={st.id} label={st.name} on={st.id === e.id} onPress={() => st.id !== e.id && nav.replace({ name: 'template', id: st.id })} />
+              ))}
+            </Row>
+          </Col>
+        )}
         {e.def.layouts > 1 && (
           <Row gap={8}>
             {Array.from({ length: e.def.layouts }, (_, i) => (
@@ -322,8 +352,8 @@ function Facts({ e }: { e: CatalogEntry }) {
   if (e.fills) facts.push(['You fill in', e.fills]);
   facts.push(['Hangs', `Upright or sideways · ${e.def.layouts === 1 ? '1 layout' : `${e.def.layouts} layouts`}`]);
   if (e.behaviour === 'live' && e.live) facts.push(['Live', `${e.live.map((r) => LIVE_RULES[r].label).join(', ')}. Your phone sends each update.`]);
-  if (e.behaviour === 'board') facts.push(['Tap to send', 'A set of ready pictures. Tap one and it goes to your badge.']);
-  if (e.behaviour === 'list') facts.push(['Tick list', 'Tick items in the app, then update your badge.']);
+  if (e.behaviour === 'board') facts.push(['Tap to switch', 'A set of ready pictures. Tap one and it goes to your badge.']);
+  if (e.behaviour === 'list') facts.push(['Checklist', 'Tick items in the app, then update your badge.']);
   return (
     <Col gap={12} style={{ borderTopWidth: 2, borderTopColor: sf.fg, paddingTop: 12 }}>
       {facts.map(([k, v]) => (
