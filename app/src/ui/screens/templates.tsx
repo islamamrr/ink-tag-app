@@ -25,8 +25,8 @@ export const routeFor = (e: CatalogEntry): Route =>
         ? { name: 'live', id: e.id }
         : { name: 'form', id: e.id };
 
-/** Every tile has a tag line, so rows of tiles line up. All say what you do with the print. */
-const tag = (e: CatalogEntry) => (e.behaviour === 'live' ? 'Updates live' : e.behaviour === 'board' ? 'Tap to send' : e.behaviour === 'list' ? 'Tick off' : 'Fill in');
+/** A tag only where a print works differently from fill in and send. One kind of word: how it behaves. */
+const tag = (e: CatalogEntry) => (e.behaviour === 'live' ? 'Live' : e.behaviour === 'board' ? 'One-tap set' : e.behaviour === 'list' ? 'Checklist' : '');
 
 export function TemplateTile({ e, width, index = 0 }: { e: CatalogEntry; width: number; index?: number }) {
   const { app, badge } = useServices();
@@ -39,8 +39,8 @@ export function TemplateTile({ e, width, index = 0 }: { e: CatalogEntry; width: 
       <Text style={[tx.strong, { fontSize: width < 110 ? 17 : 19, lineHeight: width < 110 ? 18 : 20, minHeight: width < 110 ? 36 : 40, marginTop: 2 }]} numberOfLines={2}>
         {e.def.title}
       </Text>
-      <View style={{ marginTop: -4 }}>
-        <Meta text={t} size={width < 110 ? TYPE.labelS : TYPE.label} color={e.behaviour === 'live' ? (tx.sf.flood ? tx.sf.fg : LIVE_GREEN) : undefined} />
+      <View style={{ marginTop: -4, minHeight: 14 }}>
+        {t !== '' && <Meta text={t} size={width < 110 ? TYPE.labelS : TYPE.label} color={e.behaviour === 'live' ? (tx.sf.flood ? tx.sf.fg : LIVE_GREEN) : undefined} />}
       </View>
     </Pressable>
   );
@@ -321,9 +321,9 @@ function Facts({ e }: { e: CatalogEntry }) {
   const facts: [string, string][] = [];
   if (e.fills) facts.push(['You fill in', e.fills]);
   facts.push(['Hangs', `Upright or sideways · ${e.def.layouts === 1 ? '1 layout' : `${e.def.layouts} layouts`}`]);
-  if (e.behaviour === 'live' && e.live) facts.push(['Updates live', `${e.live.map((r) => LIVE_RULES[r].label).join(', ')}. Your phone sends each update.`]);
-  if (e.behaviour === 'board') facts.push(['Tap to send', 'A set of ready pictures. Tap one and it goes to your badge.']);
-  if (e.behaviour === 'list') facts.push(['Tick off', 'Tick items in the app, then update your badge.']);
+  if (e.behaviour === 'live' && e.live) facts.push(['Live', `${e.live.map((r) => LIVE_RULES[r].label).join(', ')}. Your phone sends each update.`]);
+  if (e.behaviour === 'board') facts.push(['One-tap set', 'A set of ready pictures. Tap one and it goes to your badge.']);
+  if (e.behaviour === 'list') facts.push(['Checklist', 'Tick items in the app, then update your badge.']);
   return (
     <Col gap={12} style={{ borderTopWidth: 2, borderTopColor: sf.fg, paddingTop: 12 }}>
       {facts.map(([k, v]) => (
