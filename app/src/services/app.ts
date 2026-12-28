@@ -47,7 +47,18 @@ export function templateDesign(
 ): Design {
   const scene = e.def.build(withDefaults(e.def, values), { orientation: opts.orientation, layout: opts.layout, now: opts.now });
   const kind = e.id === 'text' ? 'text' : e.id === 'qr' ? 'qr' : e.id === 'collage' ? 'collage' : 'template';
-  return { scene, style: 'poster', kind, title: e.def.title, template: { id: e.id, values, layout: opts.layout } };
+  return { scene, style: 'poster', kind, title: printTitle(e, withDefaults(e.def, values)), template: { id: e.id, values, layout: opts.layout } };
+}
+
+/** A print's name in the Gallery: its own first words ("Back at 3"), not the template's ("Text"). */
+export function printTitle(e: CatalogEntry, values: Record<string, string | boolean | undefined>): string {
+  for (const f of e.def.fields) {
+    if (f.kind !== 'text') continue;
+    const v = values[f.key];
+    const line = typeof v === 'string' ? v.trim().split('\n')[0].trim() : '';
+    if (line) return line.length > 28 ? `${line.slice(0, 27).trimEnd()}…` : line;
+  }
+  return e.def.title;
 }
 
 let services: Promise<Services> | null = null;
