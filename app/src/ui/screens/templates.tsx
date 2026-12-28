@@ -70,7 +70,8 @@ export function NowOnLine() {
   if (!badge) return null;
   const item = badge.shownItemId ? app.library.get(badge.shownItemId) : undefined;
   const what = item?.title ?? (badge.shownAt ? 'Blank' : 'Nothing yet');
-  const status = connected ? 'Near' : badge.kind === 'demo' ? 'Demo' : 'Away';
+  // A demo badge lives on the phone: "near" would mean nothing there.
+  const status = badge.kind === 'demo' ? 'Demo' : connected ? 'Near' : 'Away';
   const portrait = badge.orientation === 'portrait';
   return (
     <Pressable
@@ -87,9 +88,9 @@ export function NowOnLine() {
             ]}
           >
             {item ? (
-              <ItemThumb app={app} itemId={item.id} width={portrait ? 30 : 48} orientation={badge.orientation} />
+              <ItemThumb app={app} itemId={item.id} width={portrait ? 40 : 60} orientation={badge.orientation} />
             ) : (
-              <View style={{ width: portrait ? 30 : 48, aspectRatio: portrait ? 2 / 3 : 1.5, borderWidth: 2, borderColor: INK.black, backgroundColor: INK.paper, overflow: 'hidden' }}>
+              <View style={{ width: portrait ? 40 : 60, aspectRatio: portrait ? 2 / 3 : 1.5, borderWidth: 2, borderColor: INK.black, backgroundColor: INK.paper, overflow: 'hidden' }}>
                 <Hatch />
               </View>
             )}
@@ -100,7 +101,7 @@ export function NowOnLine() {
               </Text>
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 2, borderColor: INK.black, borderRadius: 14, paddingHorizontal: 9, paddingVertical: 3 }}>
-              <InkDot color={connected ? INK.green : badge.kind === 'demo' ? INK.blue : INK.muted} size={8} />
+              <InkDot color={badge.kind === 'demo' ? INK.blue : connected ? INK.green : INK.muted} size={8} />
               <Text style={{ fontFamily: FONT.monoBold, fontSize: 11, color: INK.black }}>{status.toUpperCase()}</Text>
             </View>
           </View>
