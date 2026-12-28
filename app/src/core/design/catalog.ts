@@ -40,7 +40,18 @@ export interface CatalogFile {
   categories: CatalogCategory[];
   packs: CatalogPack[];
   popular?: string[];
+  /**
+   * Look-alike templates shown as one card: the first id is the card, the
+   * rest are its styles, picked on its page. Each pair is [id, style name].
+   */
+  styles?: [string, string][][];
   templates: (BuiltinRef | TemplateSpec)[];
+}
+
+/** One style of a template card. */
+export interface CatalogStyle {
+  id: string;
+  name: string;
 }
 
 export interface CatalogEntry {
@@ -66,6 +77,9 @@ export class Catalog {
   readonly categories: CatalogCategory[];
   readonly packs: CatalogPack[];
   readonly popular: string[];
+  /** Entries that are a style of another card, by id, with their card's id. */
+  private readonly styleOf = new Map<string, string>();
+  private readonly stylesByCard = new Map<string, CatalogStyle[]>();
   /** Entries left out, and why (for the developer log). */
   readonly skipped: string[] = [];
   private readonly byId = new Map<string, CatalogEntry>();
@@ -86,7 +100,7 @@ export class Catalog {
           behaviour: 'form',
           category: t.category ?? [],
           tags: t.tags ?? [],
-          sample: t.sample ?? {},
+          sample: resolveSample(t.sample),
           fills: t.fills ?? '',
         };
       } else {
@@ -101,7 +115,7 @@ export class Catalog {
           behaviour: t.behaviour,
           category: t.category ?? [],
           tags: t.tags ?? [],
-          sample: t.sample ?? {},
+          sample: resolveSample(t.sample),
           fills: t.fills ?? '',
           live: t.live?.rules,
           boardFrom: t.board?.from,
@@ -119,7 +133,29 @@ export class Catalog {
       .map((p) => ({ ...p, templates: p.templates.filter((id) => this.byId.has(id)) }))
       .filter((p) => p.templates.length)
       .sort((a, b) => b.added.localeCompare(a.added));
-    this.popular = (file.popular ?? []).filter((id) => this.byId.has(id));
+    for (const group of file.styles ?? []) {
+      const known = group.filter(([id]) => this.byId.has(id));
+      if (known.length < 2) continue;
+      const card = known[0][0];
+      this.stylesByCard.set(card, known.map(([id, name]) => ({ id, name })));
+      for (const [id] of known.slice(1)) this.styleOf.set(id, card);
+    }
+    this.popular = [...new Set((file.popular ?? []).filter((id) => this.byId.has(id)).map((id) => this.cardOf(id)))];
+  }
+
+  /** The card a template shows under: itself, or the card it is a style of. */
+  cardOf(id: string): string {
+    return this.styleOf.get(id) ?? id;
+  }
+
+  /** The styles on a template's card (itself included), or [] when it has none. */
+  styles(id: string): CatalogStyle[] {
+    return this.stylesByCard.get(this.cardOf(id)) ?? [];
+  }
+
+  /** How many cards the grid can show (styles count once). */
+  get cardCount(): number {
+    return this.list().length;
   }
 
   get(id: string): CatalogEntry | undefined {
@@ -131,6 +167,7 @@ export class Catalog {
     return this.entries.filter(
       (e) =>
         !e.category.includes(SCRATCH) &&
+        !this.styleOf.has(e.id) &&
         (!filter.category || e.category.includes(filter.category)) &&
         (!filter.live || e.behaviour === 'live'),
     );
@@ -149,10 +186,14 @@ export class Catalog {
   search(q: string): CatalogEntry[] {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
     if (!words.length) return [];
-    return this.list().filter((e) => {
+    // A match on a style finds its card, once.
+    const found = new Set<string>();
+    for (const e of this.entries) {
+      if (e.category.includes(SCRATCH)) continue;
       const hay = [e.def.title, e.def.description, ...e.tags, ...e.category].join(' ').toLowerCase();
-      return words.every((w) => hay.includes(w));
-    });
+      if (words.every((w) => hay.includes(w))) found.add(this.cardOf(e.id));
+    }
+    return this.list().filter((e) => found.has(e.id));
   }
 }
 
@@ -172,3 +213,16 @@ export const LIVE_RULES: Record<LiveRule, { label: string; detail: string }> = {
   quarter: { label: 'Every 15 minutes', detail: 'Shows quarter hours, 8:00 to 20:00' },
   morning: { label: 'Once a morning', detail: 'Date only, at 7:00' },
 };
+
+/** Sample dates written as "+12d" mean 12 days from today, so a countdown preview never runs past its date. */
+function resolveSample(sample: Values | undefined): Values {
+  const out: Values = { ...(sample ?? {}) };
+  for (const [k, v] of Object.entries(out)) {
+    const m = typeof v === 'string' ? /^\+(\d+)d$/.exec(v) : null;
+    if (!m) continue;
+    const d = new Date();
+    d.setDate(d.getDate() + Number(m[1]));
+    out[k] = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  return out;
+}
