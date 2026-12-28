@@ -95,7 +95,15 @@ export function GalleryScreen() {
 
   return (
     <View style={{ flex: 1 }}>
-      <Screen title="Gallery" right={all.length ? <Label muted>{all.length} PRINTED</Label> : undefined}>
+      <Screen
+        title="Gallery"
+        right={
+          <Row gap={12}>
+            {all.length > 0 && <Label muted>{all.length} PRINTED</Label>}
+            <IconBtn icon="plus" label="Make something" onPress={() => setCreating(true)} />
+          </Row>
+        }
+      >
         {nav.notice && <Note onClose={() => nav.setNotice(null)}>{nav.notice}</Note>}
         <NowOn showSingle={all.length === 0} />
         {all.length === 0 ? (
@@ -148,23 +156,7 @@ export function GalleryScreen() {
             )}
           </>
         )}
-        <View style={{ height: 70 }} />
       </Screen>
-      <Pressable onPress={() => setCreating(true)} accessibilityRole="button" accessibilityLabel="Make something" style={{ position: 'absolute', right: 20, bottom: 20 }}>
-        {({ pressed }) => (
-          <View>
-            <View style={{ position: 'absolute', left: 4, top: 4, width: 62, height: 62, borderRadius: 31, backgroundColor: INK.black }} />
-            <View
-              style={[
-                { width: 62, height: 62, borderRadius: 31, backgroundColor: INK.blue, borderWidth: 2, borderColor: INK.black, alignItems: 'center', justifyContent: 'center' },
-                pressed && { transform: [{ translateX: 3 }, { translateY: 3 }] },
-              ]}
-            >
-              <Icon name="plus" size={30} color={INK.paper} stroke={3} />
-            </View>
-          </View>
-        )}
-      </Pressable>
       <Sheet visible={creating} onClose={() => setCreating(false)} title="Make something">
         {[
           { label: 'Photo', go: () => nav.push({ name: 'photo' }) },
