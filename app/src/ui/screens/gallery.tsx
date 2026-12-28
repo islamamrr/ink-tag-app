@@ -16,7 +16,7 @@ import { Grid } from './templates';
 import { keptIn } from '../slots';
 
 /** "Now on My badge" with one badge; a strip of badges with two or more. */
-function NowOn() {
+function NowOn({ showSingle }: { showSingle: boolean }) {
   const { app, badge, connected } = useServices();
   const nav = useNav();
   const tx = useText();
@@ -55,6 +55,8 @@ function NowOn() {
         </ScrollView>
       </Col>
     );
+  // With one badge the grid's ON BADGE sticker already says what it shows; My badge has the rest.
+  if (!showSingle) return null;
   const item = badge.shownItemId ? app.library.get(badge.shownItemId) : undefined;
   return (
     <Card onPress={() => nav.setTab('badge')} style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }} label={`Now on ${badge.name}`}>
@@ -95,7 +97,7 @@ export function GalleryScreen() {
     <View style={{ flex: 1 }}>
       <Screen title="Gallery" right={all.length ? <Label muted>{all.length} PRINTED</Label> : undefined}>
         {nav.notice && <Note onClose={() => nav.setNotice(null)}>{nav.notice}</Note>}
-        <NowOn />
+        <NowOn showSingle={all.length === 0} />
         {all.length === 0 ? (
           <Col gap={12}>
             <EmptyState title="Nothing printed yet">Everything you send lands here, ready to send again. Start with one of these, or a photo.</EmptyState>
