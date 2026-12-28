@@ -121,7 +121,7 @@
     "desk"
    ],
    "sample": {
-    "status": "meeting"
+    "status": "busy"
    },
    "fills": "Pick a status, add small print"
   },
@@ -1719,7 +1719,7 @@
    ],
    "sample": {
     "title": "Holiday",
-    "date": "2026-12-20"
+    "date": "+12d"
    },
    "layouts": [
     {

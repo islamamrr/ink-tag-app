@@ -86,7 +86,7 @@ export class Catalog {
           behaviour: 'form',
           category: t.category ?? [],
           tags: t.tags ?? [],
-          sample: t.sample ?? {},
+          sample: resolveSample(t.sample),
           fills: t.fills ?? '',
         };
       } else {
@@ -101,7 +101,7 @@ export class Catalog {
           behaviour: t.behaviour,
           category: t.category ?? [],
           tags: t.tags ?? [],
-          sample: t.sample ?? {},
+          sample: resolveSample(t.sample),
           fills: t.fills ?? '',
           live: t.live?.rules,
           boardFrom: t.board?.from,
@@ -172,3 +172,16 @@ export const LIVE_RULES: Record<LiveRule, { label: string; detail: string }> = {
   quarter: { label: 'Every 15 minutes', detail: 'Shows quarter hours, 8:00 to 20:00' },
   morning: { label: 'Once a morning', detail: 'Date only, at 7:00' },
 };
+
+/** Sample dates written as "+12d" mean 12 days from today, so a countdown preview never runs past its date. */
+function resolveSample(sample: Values | undefined): Values {
+  const out: Values = { ...(sample ?? {}) };
+  for (const [k, v] of Object.entries(out)) {
+    const m = typeof v === 'string' ? /^\+(\d+)d$/.exec(v) : null;
+    if (!m) continue;
+    const d = new Date();
+    d.setDate(d.getDate() + Number(m[1]));
+    out[k] = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  return out;
+}
