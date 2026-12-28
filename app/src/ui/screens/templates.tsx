@@ -25,8 +25,7 @@ export const routeFor = (e: CatalogEntry): Route =>
         ? { name: 'live', id: e.id }
         : { name: 'form', id: e.id };
 
-/** Every tile has a tag line, so rows of tiles line up. */
-// One kind of word for all of them: what you do with the print.
+/** Every tile has a tag line, so rows of tiles line up. All say what you do with the print. */
 const tag = (e: CatalogEntry) => (e.behaviour === 'live' ? 'Updates live' : e.behaviour === 'board' ? 'Tap to send' : e.behaviour === 'list' ? 'Tick off' : 'Fill in');
 
 export function TemplateTile({ e, width, index = 0 }: { e: CatalogEntry; width: number; index?: number }) {
@@ -203,7 +202,13 @@ export function TemplatesHome() {
         <Meta text={`${catalog.entries.length} prints`} />
       </Row>
 
-      {pack && (
+      <ChipStrip>
+        {cats.map((c) => (
+          <Chip key={c.id} label={c.title} on={cat === c.id} onPress={() => setCat(c.id)} />
+        ))}
+      </ChipStrip>
+
+      {cat === 'all' && pack && (
         <Card onPress={() => nav.push({ name: 'pack', id: pack.id })} label={`New: ${pack.title}`} style={{ paddingVertical: 12 }}>
           <Row gap={12}>
             <Col gap={4} style={{ flex: 1 }}>
@@ -213,21 +218,15 @@ export function TemplatesHome() {
                   <Meta text="New pack" size={TYPE.labelS} color={INK.black} />
                 </View>
               </Row>
-              <Text style={{ fontFamily: FONT.bold, fontSize: 17, lineHeight: 19, color: INK.muted }} numberOfLines={1}>
+              <Text style={{ fontFamily: FONT.bold, fontSize: 17, lineHeight: 19, color: INK.muted }} numberOfLines={2}>
                 {pack.tagline ?? pack.description}
               </Text>
-              <Meta text={`${pack.templates.length} templates`} color={INK.blue} />
+              <Meta text={`${pack.templates.length} prints`} color={INK.blue} />
             </Col>
             <Icon name="next" size={22} stroke={2.8} />
           </Row>
         </Card>
       )}
-
-      <ChipStrip>
-        {cats.map((c) => (
-          <Chip key={c.id} label={c.title} on={cat === c.id} onPress={() => setCat(c.id)} />
-        ))}
-      </ChipStrip>
 
       {cat === 'all' && popular.length > 0 && (
         <Col gap={10}>
